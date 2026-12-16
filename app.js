@@ -36,6 +36,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const dropzoneLabel = document.getElementById('dropzone-label');
   const csvPreviewInfo = document.getElementById('csv-preview-info');
   const playlistNameInput = document.getElementById('playlist-name-input');
+  const playlistNameHint = document.getElementById('playlist-name-hint');
   const ytPlaylistSelect = document.getElementById('yt-playlist-select');
   const manualYtWrapper = document.getElementById('manual-yt-id-wrapper');
   const ytPlaylistIdInput = document.getElementById('yt-playlist-id-input');
@@ -258,20 +259,55 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
+  function syncDestinationFields() {
+    const val = ytPlaylistSelect.value;
+    manualYtWrapper.hidden = val !== '__manual__';
+
+    if (val !== '__new__' && val !== '__manual__') {
+      const selected = state.ytPlaylists.find((pl) => pl.id === val);
+      if (selected) {
+        playlistNameInput.value = selected.title;
+      }
+      playlistNameInput.readOnly = true;
+      playlistNameHint.textContent = 'Nome impostato automaticamente dalla playlist selezionata.';
+    } else if (val === '__new__') {
+      playlistNameInput.readOnly = false;
+      if (state.selectedCsvName) {
+        playlistNameInput.value = state.selectedCsvName
+          .replace(/\.csv$/i, '')
+          .replace(/[_-]+/g, ' ')
+          .trim();
+      }
+      playlistNameHint.textContent =
+        'Verrà creata una nuova playlist su YouTube Music con questo nome.';
+    } else {
+      playlistNameInput.readOnly = false;
+      playlistNameHint.textContent =
+        "Lascia l'ID vuoto per creare una nuova playlist con questo nome.";
+    }
+  }
+
   function renderYtPlaylistSelect() {
     const previous = ytPlaylistSelect.value;
     ytPlaylistSelect.innerHTML = '';
 
-    state.ytPlaylists.forEach((pl) => {
-      const opt = document.createElement('option');
-      opt.value = pl.id;
-      opt.textContent = `${pl.title} (${pl.id})`;
-      ytPlaylistSelect.appendChild(opt);
-    });
+    const newOpt = document.createElement('option');
+    newOpt.value = '__new__';
+    newOpt.textContent = '+ Crea nuova playlist su YouTube Music';
+    ytPlaylistSelect.appendChild(newOpt);
+
+    state.ytPlaylists
+      .filter((pl) => pl.id && pl.id !== 'LM')
+      .forEach((pl) => {
+        const opt = document.createElement('option');
+        opt.value = pl.id;
+        opt.textContent = pl.title;
+        ytPlaylistSelect.appendChild(opt);
+      });
 
     const manualOpt = document.createElement('option');
     manualOpt.value = '__manual__';
-    manualOpt.textContent = 'Inserisci ID manualmente...';
+    manualOpt.textContent = 'Inserisci ID esistente manualmente...';
     ytPlaylistSelect.appendChild(manualOpt);
 
     if (
@@ -279,13 +315,11 @@ document.addEventListener('DOMContentLoaded', () => {
       Array.from(ytPlaylistSelect.options).some((opt) => opt.value === previous)
     ) {
       ytPlaylistSelect.value = previous;
-    } else if (state.ytPlaylists.length > 0) {
-      ytPlaylistSelect.value = state.ytPlaylists[0].id;
     } else {
-      ytPlaylistSelect.value = '__manual__';
+      ytPlaylistSelect.value = '__new__';
     }
 
-    manualYtWrapper.hidden = ytPlaylistSelect.value !== '__manual__';
+    syncDestinationFields();
   }
 
   function renderConfiguredPlaylists() {
@@ -311,7 +345,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
       const meta = document.createElement('div');
       meta.className = 'item-meta';
-      meta.textContent = `CSV: ${pl.csv_file} → YT: ${pl.ytmusic_id} · Rimozioni: ${
+      const ytLabel = pl.ytmusic_id ? pl.ytmusic_id : '(nuova, in creazione)';
+      meta.textContent = `CSV: ${pl.csv_file} → YT: ${ytLabel} · Rimozioni: ${
         pl.sync_deletions ? 'Sì' : 'No'
       }`;
 
@@ -599,7 +634,7 @@ document.addEventListener('DOMContentLoaded', () => {
       dropzoneLabel.textContent = `File caricato: ${file.name}`;
       csvPreviewInfo.textContent = `${trackCount} brani rilevati nel CSV`;
 
-      if (!playlistNameInput.value.trim()) {
+      if (!playlistNameInput.readOnly && !playlistNameInput.value.trim()) {
         playlistNameInput.value = file.name.replace(/\.csv$/i, '').replace(/[_-]+/g, ' ').trim();
       }
       uploadError.hidden = true;
@@ -682,9 +717,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   });
 
-  ytPlaylistSelect.addEventListener('change', () => {
-    manualYtWrapper.hidden = ytPlaylistSelect.value !== '__manual__';
-  });
+  ytPlaylistSelect.addEventListener('change', syncDestinationFields);
 
   dropzone.addEventListener('click', () => csvFileInput.click());
   dropzone.addEventListener('keydown', (e) => {
@@ -725,20 +758,17 @@ document.addEventListener('DOMContentLoaded', () => {
       return;
     }
 
+    const selectedDest = ytPlaylistSelect.value;
+    let ytId = '';
+    if (selectedDest === '__manual__') {
+      ytId = ytPlaylistIdInput.value.trim();
+    } else if (selectedDest !== '__new__') {
+      ytId = selectedDest;
+    }
+
     const name = playlistNameInput.value.trim();
     if (!name) {
       uploadError.textContent = 'Inserisci un nome per la playlist.';
-      uploadError.hidden = false;
-      return;
-    }
-
-    const ytId =
-      ytPlaylistSelect.value === '__manual__'
-        ? ytPlaylistIdInput.value.trim()
-        : ytPlaylistSelect.value;
-
-    if (!ytId) {
-      uploadError.textContent = 'Seleziona o inserisci l’ID della playlist YouTube Music.';
       uploadError.hidden = false;
       return;
     }
@@ -770,9 +800,12 @@ document.addEventListener('DOMContentLoaded', () => {
         sync_deletions: syncDeletions,
         enabled: true,
       };
-      const idx = playlists.findIndex((p) => p.id === slug);
+      const idx = playlists.findIndex(
+        (p) => (ytId && p.ytmusic_id === ytId) || p.id === slug
+      );
+      const targetId = idx >= 0 ? playlists[idx].id : slug;
       if (idx >= 0) {
-        playlists[idx] = newEntry;
+        playlists[idx] = { ...newEntry, id: targetId };
       } else {
         playlists.push(newEntry);
       }
@@ -785,7 +818,7 @@ document.addEventListener('DOMContentLoaded', () => {
         freshConfig.sha
       );
 
-      await triggerSyncWorkflow(slug, dryRun);
+      await triggerSyncWorkflow(targetId, dryRun);
 
       showToast(
         `CSV caricato e sincronizzazione ${dryRun ? '(dry-run) ' : ''}avviata per <strong>${name}</strong>. ` +

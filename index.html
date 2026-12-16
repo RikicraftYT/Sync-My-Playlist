@@ -123,25 +123,26 @@
 
             <div class="two-cols">
               <div class="field">
+                <label for="yt-playlist-select">Playlist YouTube Music di destinazione</label>
+                <select id="yt-playlist-select">
+                  <option value="__new__">+ Crea nuova playlist su YouTube Music</option>
+                  <option value="__manual__">Inserisci ID esistente manualmente...</option>
+                </select>
+              </div>
+
+              <div class="field">
                 <label for="playlist-name-input">Nome playlist</label>
                 <input
                   type="text"
                   id="playlist-name-input"
                   placeholder="Es. mix"
-                  required
                 >
-              </div>
-
-              <div class="field">
-                <label for="yt-playlist-select">Playlist YouTube Music di destinazione</label>
-                <select id="yt-playlist-select">
-                  <option value="__manual__">Inserisci ID manualmente...</option>
-                </select>
+                <span id="playlist-name-hint" class="dropzone-meta"></span>
               </div>
             </div>
 
-            <div id="manual-yt-id-wrapper" class="field">
-              <label for="yt-playlist-id-input">ID playlist YouTube Music</label>
+            <div id="manual-yt-id-wrapper" class="field" hidden>
+              <label for="yt-playlist-id-input">ID playlist YouTube Music (lascia vuoto per crearla nuova)</label>
               <input
                 type="text"
                 id="yt-playlist-id-input"
