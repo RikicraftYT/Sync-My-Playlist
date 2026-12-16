@@ -38,6 +38,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const playlistNameInput = document.getElementById('playlist-name-input');
   const playlistNameHint = document.getElementById('playlist-name-hint');
   const ytPlaylistSelect = document.getElementById('yt-playlist-select');
+  const ytRefreshHint = document.getElementById('yt-refresh-hint');
   const manualYtWrapper = document.getElementById('manual-yt-id-wrapper');
   const ytPlaylistIdInput = document.getElementById('yt-playlist-id-input');
   const syncDeletionsCheck = document.getElementById('sync-deletions-check');
@@ -195,7 +196,7 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
-  async function triggerSyncWorkflow(playlistId = '', dryRun = false) {
+  async function triggerSyncWorkflow(playlistId = '', dryRun = false, refreshYtOnly = false) {
     await ghRequest('/actions/workflows/sync.yml/dispatches', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -204,9 +205,41 @@ document.addEventListener('DOMContentLoaded', () => {
         inputs: {
           playlist: playlistId,
           dry_run: Boolean(dryRun),
+          refresh_yt_only: Boolean(refreshYtOnly),
         },
       }),
     });
+  }
+
+  async function autoRefreshYtPlaylistsOnLoad() {
+    const KEY = 'smp_last_yt_refresh_ts';
+    const last = Number(localStorage.getItem(KEY) || 0);
+    if (Date.now() - last < 60000) return;
+    localStorage.setItem(KEY, String(Date.now()));
+
+    ytRefreshHint.textContent = 'Aggiornamento elenco playlist YouTube Music in corso...';
+    try {
+      await triggerSyncWorkflow('', false, true);
+      const startedAt = Date.now() - 10000;
+      for (let i = 0; i < 12; i += 1) {
+        await new Promise((r) => setTimeout(r, 5000));
+        const runs = await ghRequest('/actions/workflows/sync.yml/runs?per_page=1');
+        const run = runs.workflow_runs && runs.workflow_runs[0];
+        if (run && new Date(run.created_at).getTime() >= startedAt && run.status === 'completed') {
+          const ytFile = await readJsonFile('data/yt_playlists.json', {
+            updated_at: null,
+            playlists: [],
+          });
+          state.ytPlaylists = (ytFile.data && ytFile.data.playlists) || [];
+          renderYtPlaylistSelect();
+          ytRefreshHint.textContent = 'Elenco YouTube Music aggiornato.';
+          return;
+        }
+      }
+      ytRefreshHint.textContent = '';
+    } catch {
+      ytRefreshHint.textContent = '';
+    }
   }
 
   function renderStatus(statusData, latestRun) {
@@ -647,6 +680,7 @@ document.addEventListener('DOMContentLoaded', () => {
     dashboard.hidden = false;
     logoutBtn.hidden = false;
     await loadAllData();
+    autoRefreshYtPlaylistsOnLoad();
   }
 
   function lockDashboard() {
