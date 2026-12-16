@@ -216,7 +216,8 @@ document.addEventListener('DOMContentLoaded', () => {
     statPlaylists.textContent = String(summary.playlists_synced ?? 0);
     statAdded.textContent = String(summary.tracks_added ?? 0);
     statRemoved.textContent = String(summary.tracks_removed ?? 0);
-    statReview.textContent = String(summary.pending_review ?? 0);
+    const liveReviewCount = (state.reviewFile.data && state.reviewFile.data.items ? state.reviewFile.data.items.length : 0);
+    statReview.textContent = String(liveReviewCount);
 
     statusBadge.className = 'status-pill';
     if (latestRun && (latestRun.status === 'queued' || latestRun.status === 'in_progress')) {
