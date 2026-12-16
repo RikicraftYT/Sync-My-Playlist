@@ -9,82 +9,187 @@
 <body>
   <div class="app-shell">
     <header class="app-header">
-      <div class="brand">
-        <h1>Sync My Playlist</h1>
-        <span class="badge">Bozza v0.1</span>
+      <div class="header-row">
+        <div class="brand">
+          <h1>Sync My Playlist</h1>
+          <span class="badge">Personale</span>
+        </div>
+        <button type="button" id="logout-btn" class="btn-secondary btn-sm" hidden>
+          Disconnetti
+        </button>
       </div>
-      <p class="subtitle">Trasferisci e sincronizza le tue playlist tra piattaforme musicali.</p>
+      <p class="subtitle">Sincronizza le tue playlist da CSV (Spotify / Exportify) a YouTube Music.</p>
     </header>
 
     <main class="main-content">
-      <section class="card" aria-labelledby="sync-form-title">
-        <h2 id="sync-form-title" class="section-title">Configura sincronizzazione</h2>
+      <!-- Schermata accesso PAT -->
+      <section id="auth-section" class="card" aria-labelledby="auth-title">
+        <h2 id="auth-title" class="section-title">Accesso personale</h2>
+        <p class="helper-text">
+          Inserisci il tuo Personal Access Token (PAT) di GitHub con permessi sulla repo privata dei dati.
+          Resta salvato solo nel browser di questo dispositivo.
+        </p>
 
-        <form id="sync-form" novalidate>
-          <div class="platform-grid">
-            <div class="field">
-              <label for="source-platform">Piattaforma sorgente</label>
-              <select id="source-platform" name="source">
-                <option value="Spotify" selected>Spotify</option>
-                <option value="YouTube Music">YouTube Music</option>
-                <option value="Apple Music">Apple Music</option>
-                <option value="Tidal">Tidal</option>
-                <option value="Deezer">Deezer</option>
-              </select>
-            </div>
-
-            <div class="swap-wrapper">
-              <button
-                type="button"
-                id="swap-btn"
-                class="btn-icon"
-                title="Inverti sorgente e destinazione"
-                aria-label="Inverti piattaforma sorgente e destinazione"
-              >
-                ⇄
-              </button>
-            </div>
-
-            <div class="field">
-              <label for="target-platform">Piattaforma destinazione</label>
-              <select id="target-platform" name="target">
-                <option value="Spotify">Spotify</option>
-                <option value="YouTube Music" selected>YouTube Music</option>
-                <option value="Apple Music">Apple Music</option>
-                <option value="Tidal">Tidal</option>
-                <option value="Deezer">Deezer</option>
-              </select>
-            </div>
-          </div>
-
+        <form id="auth-form" class="stack-form">
           <div class="field">
-            <label for="playlist-input">URL o nome della playlist</label>
+            <label for="pat-input">GitHub Personal Access Token</label>
             <input
-              type="text"
-              id="playlist-input"
-              name="playlist"
-              placeholder="Es. https://open.spotify.com/playlist/... oppure Allenamento 2026"
+              type="password"
+              id="pat-input"
+              placeholder="github_pat_..."
               autocomplete="off"
+              required
             >
           </div>
 
-          <p id="form-error" class="error-message" role="alert" hidden></p>
+          <div class="two-cols">
+            <div class="field">
+              <label for="owner-input">Owner GitHub</label>
+              <input type="text" id="owner-input" value="RikicraftYT" required>
+            </div>
+            <div class="field">
+              <label for="repo-input">Repository dati privata</label>
+              <input type="text" id="repo-input" value="Sync-My-Playlist-Data" required>
+            </div>
+          </div>
+
+          <p id="auth-error" class="error-message" role="alert" hidden></p>
 
           <div class="actions">
-            <button type="submit" class="btn-primary">Simula sincronizzazione</button>
+            <button type="submit" id="auth-submit-btn" class="btn-primary">Verifica e accedi</button>
           </div>
         </form>
       </section>
 
-      <section id="preview-section" class="card preview-card" aria-live="polite">
-        <p class="empty-state">
-          Seleziona sorgente, destinazione e playlist, poi avvia una simulazione locale.
-        </p>
-      </section>
+      <!-- Dashboard principale -->
+      <div id="dashboard" class="dashboard" hidden>
+        <div id="toast-banner" class="toast" role="status" aria-live="polite" hidden></div>
+
+        <!-- Sezione 1: Stato sincronizzazione -->
+        <section class="card" aria-labelledby="status-title">
+          <div class="card-header">
+            <h2 id="status-title" class="section-title">Stato sincronizzazione</h2>
+            <span id="status-badge" class="status-pill status-idle">Inattivo</span>
+          </div>
+
+          <div class="stats-grid">
+            <div class="stat-box">
+              <span class="stat-label">Ultimo aggiornamento</span>
+              <strong id="stat-last-run" class="stat-value">—</strong>
+            </div>
+            <div class="stat-box">
+              <span class="stat-label">Playlist</span>
+              <strong id="stat-playlists" class="stat-value">0</strong>
+            </div>
+            <div class="stat-box">
+              <span class="stat-label">Aggiunti</span>
+              <strong id="stat-added" class="stat-value">0</strong>
+            </div>
+            <div class="stat-box">
+              <span class="stat-label">Rimossi</span>
+              <strong id="stat-removed" class="stat-value">0</strong>
+            </div>
+            <div class="stat-box">
+              <span class="stat-label">Da confermare</span>
+              <strong id="stat-review" class="stat-value">0</strong>
+            </div>
+          </div>
+
+          <p id="action-run-info" class="helper-text small-margin"></p>
+          <div id="status-errors" class="error-box" hidden></div>
+
+          <div class="actions wrap-actions">
+            <button type="button" id="refresh-btn" class="btn-secondary">Aggiorna stato</button>
+            <button type="button" id="sync-all-btn" class="btn-primary">Sincronizza tutto ora</button>
+          </div>
+        </section>
+
+        <!-- Sezione 2: Carica CSV e Sincronizza -->
+        <section class="card" aria-labelledby="upload-title">
+          <h2 id="upload-title" class="section-title">Carica CSV e sincronizza</h2>
+
+          <form id="upload-form" class="stack-form">
+            <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Seleziona o trascina un file CSV">
+              <input type="file" id="csv-file-input" accept=".csv,text/csv" hidden>
+              <p id="dropzone-label" class="dropzone-title">
+                Trascina qui il file CSV di Exportify oppure clicca per sceglierlo
+              </p>
+              <p id="csv-preview-info" class="dropzone-meta">Nessun file selezionato</p>
+            </div>
+
+            <div class="two-cols">
+              <div class="field">
+                <label for="playlist-name-input">Nome playlist</label>
+                <input
+                  type="text"
+                  id="playlist-name-input"
+                  placeholder="Es. mix"
+                  required
+                >
+              </div>
+
+              <div class="field">
+                <label for="yt-playlist-select">Playlist YouTube Music di destinazione</label>
+                <select id="yt-playlist-select">
+                  <option value="__manual__">Inserisci ID manualmente...</option>
+                </select>
+              </div>
+            </div>
+
+            <div id="manual-yt-id-wrapper" class="field">
+              <label for="yt-playlist-id-input">ID playlist YouTube Music</label>
+              <input
+                type="text"
+                id="yt-playlist-id-input"
+                placeholder="Es. PLXEvcLpwEwl0"
+                autocomplete="off"
+              >
+            </div>
+
+            <div class="checks">
+              <label class="checkbox-row">
+                <input type="checkbox" id="sync-deletions-check" checked>
+                <span>Rimuovi da YouTube Music i brani tolti dal CSV</span>
+              </label>
+              <label class="checkbox-row">
+                <input type="checkbox" id="dry-run-check">
+                <span>Solo prova (dry-run, nessuna modifica reale)</span>
+              </label>
+            </div>
+
+            <p id="upload-error" class="error-message" role="alert" hidden></p>
+
+            <div class="actions">
+              <button type="submit" id="upload-submit-btn" class="btn-primary">
+                Carica CSV e avvia sincronizzazione
+              </button>
+            </div>
+          </form>
+        </section>
+
+        <!-- Sezione 3: Playlist configurate -->
+        <section class="card" aria-labelledby="playlists-title">
+          <h2 id="playlists-title" class="section-title">Playlist configurate</h2>
+          <div id="configured-playlists" class="list-stack">
+            <p class="empty-state">Nessuna playlist configurata.</p>
+          </div>
+        </section>
+
+        <!-- Sezione 4: Brani da confermare -->
+        <section class="card" aria-labelledby="review-title">
+          <div class="card-header">
+            <h2 id="review-title" class="section-title">Brani da confermare</h2>
+            <span id="review-count-badge" class="badge">0</span>
+          </div>
+          <div id="review-list" class="list-stack">
+            <p class="empty-state">Nessun brano dubbio in attesa.</p>
+          </div>
+        </section>
+      </div>
     </main>
 
     <footer class="app-footer">
-      <p>Sync My Playlist — Prototipo iniziale statico (HTML / CSS / JS)</p>
+      <p>Sync My Playlist — Automazione personale gratuita</p>
     </footer>
   </div>
 
