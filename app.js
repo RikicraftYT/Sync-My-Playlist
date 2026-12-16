@@ -5,7 +5,24 @@ document.addEventListener('DOMContentLoaded', () => {
     pat: 'smp_gh_pat',
     owner: 'smp_gh_owner',
     repo: 'smp_gh_repo',
+    branch: 'smp_gh_branch',
   };
+  // Chiave usata dalla vecchia versione per l'aggiornamento automatico: non serve più.
+  localStorage.removeItem('smp_last_yt_refresh_ts');
+
+  const WORKFLOW_FILE = 'sync.yml';
+  const MAX_WRITE_ATTEMPTS = 3;
+  const POLL_INTERVAL_MS = 5000;
+  const RUN_APPEAR_TIMEOUT_MS = 90 * 1000;
+  const RUN_COMPLETE_TIMEOUT_MS = 6 * 60 * 1000;
+  const YT_VIDEO_ID_RE = /^[A-Za-z0-9_-]{11}$/;
+  const YT_PLAYLIST_ID_RE = /^[A-Za-z0-9_-]{10,}$/;
+
+  const defaultConfig = () => ({ version: 1, match_threshold: 85, playlists: [] });
+  const defaultMappings = () => ({ version: 1, tracks: {} });
+  const defaultReview = () => ({ version: 1, items: [] });
+  const defaultStatus = () => ({ last_run: null, state: 'idle', summary: {}, errors: [] });
+  const defaultYtPlaylists = () => ({ updated_at: null, playlists: [] });
 
   const authSection = document.getElementById('auth-section');
   const authForm = document.getElementById('auth-form');
@@ -18,6 +35,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
   const dashboard = document.getElementById('dashboard');
   const toastBanner = document.getElementById('toast-banner');
+  const toastMessage = document.getElementById('toast-message');
+  const toastCloseBtn = document.getElementById('toast-close-btn');
 
   const statusBadge = document.getElementById('status-badge');
   const statLastRun = document.getElementById('stat-last-run');
@@ -38,11 +57,11 @@ document.addEventListener('DOMContentLoaded', () => {
   const playlistNameInput = document.getElementById('playlist-name-input');
   const playlistNameHint = document.getElementById('playlist-name-hint');
   const ytPlaylistSelect = document.getElementById('yt-playlist-select');
+  const ytRefreshBtn = document.getElementById('yt-refresh-btn');
   const ytRefreshHint = document.getElementById('yt-refresh-hint');
   const manualYtWrapper = document.getElementById('manual-yt-id-wrapper');
   const ytPlaylistIdInput = document.getElementById('yt-playlist-id-input');
   const syncDeletionsCheck = document.getElementById('sync-deletions-check');
-  const dryRunCheck = document.getElementById('dry-run-check');
   const uploadError = document.getElementById('upload-error');
   const uploadSubmitBtn = document.getElementById('upload-submit-btn');
 
@@ -50,17 +69,34 @@ document.addEventListener('DOMContentLoaded', () => {
   const reviewCountBadge = document.getElementById('review-count-badge');
   const reviewListEl = document.getElementById('review-list');
 
-  let state = {
+  const DROPZONE_DEFAULT_LABEL = dropzoneLabel.textContent.trim();
+
+  const state = {
     pat: localStorage.getItem(STORAGE_KEYS.pat) || '',
     owner: localStorage.getItem(STORAGE_KEYS.owner) || 'RikicraftYT',
     repo: localStorage.getItem(STORAGE_KEYS.repo) || 'Sync-My-Playlist-Data',
+    branch: localStorage.getItem(STORAGE_KEYS.branch) || 'main',
     selectedCsvText: '',
     selectedCsvName: '',
-    configFile: { data: { version: 1, match_threshold: 85, playlists: [] }, sha: null },
-    mappingsFile: { data: { version: 1, tracks: {} }, sha: null },
-    reviewFile: { data: { version: 1, items: [] }, sha: null },
+    configFile: { data: defaultConfig(), sha: null },
+    reviewFile: { data: defaultReview(), sha: null },
     ytPlaylists: [],
   };
+
+  // Cambia a ogni logout: le operazioni asincrone ancora in corso lo confrontano
+  // per non mostrare dati dopo la disconnessione.
+  let sessionToken = 0;
+  // true quando il nome playlist è stato compilato automaticamente (o è vuoto),
+  // false quando l'ha scritto l'utente: in quel caso non va mai sovrascritto.
+  let nameAutoFilled = true;
+  let toastTimer = null;
+  let ytRefreshRunning = false;
+
+  // ---------------------------------------------------------------------------
+  // Utilità
+  // ---------------------------------------------------------------------------
+
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
   function encodeBase64Utf8(text) {
     const bytes = new TextEncoder().encode(text);
@@ -73,7 +109,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   function decodeBase64Utf8(base64) {
-    const clean = base64.replace(/\s+/g, '');
+    const clean = (base64 || '').replace(/\s+/g, '');
     const binary = atob(clean);
     const bytes = new Uint8Array(binary.length);
     for (let i = 0; i < binary.length; i += 1) {
@@ -84,9 +120,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function slugify(text) {
     return (
-      text
+      String(text || '')
         .normalize('NFD')
-        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[̀-ͯ]/g, '')
         .toLowerCase()
         .replace(/[^a-z0-9]+/g, '-')
         .replace(/^-+|-+$/g, '') || 'playlist'
@@ -94,47 +130,190 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   function formatDuration(seconds) {
-    if (typeof seconds !== 'number' || Number.isNaN(seconds)) return '';
-    const mins = Math.floor(seconds / 60);
-    const secs = String(seconds % 60).padStart(2, '0');
+    if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0) return '';
+    const total = Math.round(seconds);
+    const mins = Math.floor(total / 60);
+    const secs = String(total % 60).padStart(2, '0');
     return `${mins}:${secs}`;
   }
 
   function formatDateIso(iso) {
     if (!iso) return 'Mai';
     const d = new Date(iso);
-    if (Number.isNaN(d.getTime())) return iso;
+    if (Number.isNaN(d.getTime())) return String(iso);
     return d.toLocaleString('it-IT', { dateStyle: 'short', timeStyle: 'short' });
   }
 
-  function extractYtVideoId(raw) {
-    const text = (raw || '').trim();
-    if (!text) return '';
+  /** Restituisce l'URL solo se è https (e, se indicato, su uno degli host ammessi). */
+  function safeHttpsUrl(raw, allowedHosts = null) {
     try {
-      const url = new URL(text);
-      const v = url.searchParams.get('v');
-      if (v) return v;
-      const parts = url.pathname.split('/').filter(Boolean);
-      return parts[parts.length - 1] || '';
+      const url = new URL(String(raw || ''));
+      if (url.protocol !== 'https:') return '';
+      if (allowedHosts && !allowedHosts.includes(url.hostname)) return '';
+      return url.href;
     } catch {
-      return text;
+      return '';
     }
   }
 
-  function showToast(htmlMessage) {
-    toastBanner.innerHTML = htmlMessage;
+  function actionsUrl() {
+    return `https://github.com/${encodeURIComponent(state.owner)}/${encodeURIComponent(state.repo)}/actions`;
+  }
+
+  /** Estrae l'ID video (11 caratteri) da un ID o da un link YouTube / YouTube Music. */
+  function extractYtVideoId(raw) {
+    const text = String(raw || '').trim();
+    if (!text) return '';
+    if (YT_VIDEO_ID_RE.test(text)) return text;
+    let url;
+    try {
+      url = new URL(text);
+    } catch {
+      return '';
+    }
+    const host = url.hostname.replace(/^(www|m|music)\./, '');
+    let candidate = '';
+    if (host === 'youtu.be') {
+      candidate = url.pathname.split('/').filter(Boolean)[0] || '';
+    } else if (host === 'youtube.com') {
+      candidate = url.searchParams.get('v') || '';
+      if (!candidate) {
+        const match = url.pathname.match(/^\/(?:shorts|embed|live|v)\/([^/]+)/);
+        candidate = match ? match[1] : '';
+      }
+    }
+    return YT_VIDEO_ID_RE.test(candidate) ? candidate : '';
+  }
+
+  /** Estrae l'ID playlist da un ID o da un link con parametro "list". */
+  function extractYtPlaylistId(raw) {
+    const text = String(raw || '').trim();
+    if (!text) return '';
+    let candidate = text;
+    try {
+      const url = new URL(text);
+      candidate = url.searchParams.get('list') || '';
+    } catch {
+      // Non è un URL: è già un ID.
+    }
+    if (candidate.startsWith('VL') && candidate.length > 12) candidate = candidate.slice(2);
+    return YT_PLAYLIST_ID_RE.test(candidate) ? candidate : null;
+  }
+
+  /** Parser CSV (RFC 4180): gestisce virgolette, virgole e a capo dentro i campi. */
+  function parseCsv(text) {
+    const rows = [];
+    let row = [];
+    let field = '';
+    let inQuotes = false;
+    const src = text.replace(/^﻿/, '');
+    for (let i = 0; i < src.length; i += 1) {
+      const ch = src[i];
+      if (inQuotes) {
+        if (ch === '"') {
+          if (src[i + 1] === '"') {
+            field += '"';
+            i += 1;
+          } else {
+            inQuotes = false;
+          }
+        } else {
+          field += ch;
+        }
+      } else if (ch === '"') {
+        inQuotes = true;
+      } else if (ch === ',') {
+        row.push(field);
+        field = '';
+      } else if (ch === '\n' || ch === '\r') {
+        if (ch === '\r' && src[i + 1] === '\n') i += 1;
+        row.push(field);
+        rows.push(row);
+        row = [];
+        field = '';
+      } else {
+        field += ch;
+      }
+    }
+    if (field !== '' || row.length > 0) {
+      row.push(field);
+      rows.push(row);
+    }
+    return rows.filter((r) => r.some((cell) => cell.trim() !== ''));
+  }
+
+  function csvBaseName() {
+    return state.selectedCsvName
+      ? state.selectedCsvName.replace(/\.csv$/i, '').replace(/[_-]+/g, ' ').trim()
+      : '';
+  }
+
+  // ---------------------------------------------------------------------------
+  // Messaggi (costruiti sempre con il DOM, mai con innerHTML)
+  // ---------------------------------------------------------------------------
+
+  /** parts: stringa oppure array di stringhe e oggetti { strong: '...' }. */
+  function buildRichText(parts) {
+    const list = Array.isArray(parts) ? parts : [parts];
+    return list.map((part) => {
+      if (part && typeof part === 'object' && 'strong' in part) {
+        const strong = document.createElement('strong');
+        strong.textContent = String(part.strong);
+        return strong;
+      }
+      return document.createTextNode(String(part ?? ''));
+    });
+  }
+
+  function makeLink(href, label, className = '') {
+    const a = document.createElement('a');
+    a.href = href;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    a.textContent = label;
+    if (className) a.className = className;
+    return a;
+  }
+
+  function showToast(parts, { type = 'ok', link = null } = {}) {
+    clearTimeout(toastTimer);
+    toastMessage.replaceChildren(...buildRichText(parts));
+    if (link) {
+      const href = safeHttpsUrl(link.href);
+      if (href) toastMessage.append(' ', makeLink(href, link.label));
+    }
+    toastBanner.classList.toggle('toast-error', type === 'error');
+    toastBanner.setAttribute('role', type === 'error' ? 'alert' : 'status');
     toastBanner.hidden = false;
+    // I messaggi di successo senza link spariscono da soli; errori e link restano.
+    if (type !== 'error' && !link) {
+      toastTimer = setTimeout(hideToast, 8000);
+    }
+  }
+
+  function showError(prefix, err) {
+    showToast(`${prefix}: ${err && err.message ? err.message : err}`, { type: 'error' });
   }
 
   function hideToast() {
+    clearTimeout(toastTimer);
     toastBanner.hidden = true;
-    toastBanner.innerHTML = '';
+    toastMessage.replaceChildren();
+  }
+
+  // ---------------------------------------------------------------------------
+  // API GitHub
+  // ---------------------------------------------------------------------------
+
+  function encodeRepoPath(repoPath) {
+    return repoPath.split('/').map(encodeURIComponent).join('/');
   }
 
   async function ghRequest(path, options = {}) {
     const url = `https://api.github.com/repos/${encodeURIComponent(state.owner)}/${encodeURIComponent(state.repo)}${path}`;
     const res = await fetch(url, {
       ...options,
+      cache: 'no-store',
       headers: {
         Accept: 'application/vnd.github+json',
         Authorization: `Bearer ${state.pat}`,
@@ -158,89 +337,206 @@ document.addEventListener('DOMContentLoaded', () => {
     return res.json();
   }
 
-  async function readJsonFile(repoPath, fallbackData) {
+  async function getFileMeta(repoPath) {
     try {
-      const res = await ghRequest(`/contents/${repoPath}?t=${Date.now()}`);
-      const text = decodeBase64Utf8(res.content);
-      return { data: JSON.parse(text), sha: res.sha };
-    } catch (err) {
-      if (err.status === 404) {
-        return { data: fallbackData, sha: null };
-      }
-      throw err;
-    }
-  }
-
-  async function getFileShaIfExists(repoPath) {
-    try {
-      const res = await ghRequest(`/contents/${repoPath}?t=${Date.now()}`);
-      return res.sha || null;
+      return await ghRequest(
+        `/contents/${encodeRepoPath(repoPath)}?ref=${encodeURIComponent(state.branch)}&t=${Date.now()}`
+      );
     } catch (err) {
       if (err.status === 404) return null;
       throw err;
     }
   }
 
-  async function writeRepoFile(repoPath, rawText, message, knownSha = undefined) {
-    const sha = knownSha === undefined ? await getFileShaIfExists(repoPath) : knownSha;
+  async function readJsonFile(repoPath, fallbackData) {
+    const meta = await getFileMeta(repoPath);
+    if (!meta) return { data: fallbackData, sha: null };
+
+    let base64 = meta.content;
+    // Oltre 1 MB la Contents API non include il contenuto: si legge il blob.
+    if (!base64 || meta.encoding === 'none') {
+      const blob = await ghRequest(`/git/blobs/${encodeURIComponent(meta.sha)}`);
+      base64 = blob.content;
+    }
+    const text = decodeBase64Utf8(base64);
+    if (!text.trim()) return { data: fallbackData, sha: meta.sha };
+    try {
+      return { data: JSON.parse(text), sha: meta.sha };
+    } catch (err) {
+      throw new Error(`${repoPath} non è un JSON valido (${err.message})`);
+    }
+  }
+
+  async function writeRepoFile(repoPath, rawText, message, sha) {
     const body = {
       message,
       content: encodeBase64Utf8(rawText),
-      branch: 'main',
+      branch: state.branch,
     };
     if (sha) body.sha = sha;
-    return ghRequest(`/contents/${repoPath}`, {
+    return ghRequest(`/contents/${encodeRepoPath(repoPath)}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     });
   }
 
-  async function triggerSyncWorkflow(playlistId = '', dryRun = false, refreshYtOnly = false) {
-    await ghRequest('/actions/workflows/sync.yml/dispatches', {
+  function isWriteConflict(err) {
+    return err && (err.status === 409 || err.status === 422);
+  }
+
+  /** Crea o sovrascrive un file, riprovando se nel frattempo è cambiato. */
+  async function putFileWithRetry(repoPath, rawText, message) {
+    for (let attempt = 1; ; attempt += 1) {
+      const meta = await getFileMeta(repoPath);
+      try {
+        return await writeRepoFile(repoPath, rawText, message, meta ? meta.sha : null);
+      } catch (err) {
+        if (isWriteConflict(err) && attempt < MAX_WRITE_ATTEMPTS) {
+          await sleep(600 * attempt);
+          continue;
+        }
+        throw err;
+      }
+    }
+  }
+
+  /**
+   * Legge un JSON aggiornato, applica `mutate` e lo riscrive.
+   * Se il file cambia nel frattempo (es. il workflow ha fatto un commit)
+   * ripete lettura e modifica invece di fallire o sovrascrivere.
+   * `mutate` può restituire false per non scrivere nulla.
+   */
+  async function updateJsonFile(repoPath, fallbackFactory, mutate, message) {
+    for (let attempt = 1; ; attempt += 1) {
+      const file = await readJsonFile(repoPath, fallbackFactory());
+      if (mutate(file.data) === false) return file.data;
+      try {
+        await writeRepoFile(repoPath, JSON.stringify(file.data, null, 2) + '\n', message, file.sha);
+        return file.data;
+      } catch (err) {
+        if (isWriteConflict(err) && attempt < MAX_WRITE_ATTEMPTS) {
+          await sleep(600 * attempt);
+          continue;
+        }
+        throw err;
+      }
+    }
+  }
+
+  async function triggerSyncWorkflow(playlistId = '', refreshYtOnly = false) {
+    await ghRequest(`/actions/workflows/${WORKFLOW_FILE}/dispatches`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        ref: 'main',
+        ref: state.branch,
         inputs: {
           playlist: playlistId,
-          dry_run: Boolean(dryRun),
+          // Il workflow accetta ancora questo input: la web app esegue sempre in modalità reale.
+          dry_run: false,
           refresh_yt_only: Boolean(refreshYtOnly),
         },
       }),
     });
   }
 
-  async function autoRefreshYtPlaylistsOnLoad() {
-    const KEY = 'smp_last_yt_refresh_ts';
-    const last = Number(localStorage.getItem(KEY) || 0);
-    if (Date.now() - last < 60000) return;
-    localStorage.setItem(KEY, String(Date.now()));
+  async function listDispatchRuns() {
+    const res = await ghRequest(
+      `/actions/workflows/${WORKFLOW_FILE}/runs?event=workflow_dispatch&per_page=20`
+    );
+    return (res && res.workflow_runs) || [];
+  }
 
-    ytRefreshHint.textContent = 'Aggiornamento elenco playlist YouTube Music in corso...';
+  /** Verifica token e permessi; imposta il branch predefinito della repo dati. */
+  async function verifyAccess() {
+    const info = await ghRequest('');
+    if (info.permissions && info.permissions.push === false) {
+      const err = new Error('il token può leggere la repo ma non scriverci');
+      err.status = 403;
+      throw err;
+    }
+    state.branch = info.default_branch || 'main';
+    localStorage.setItem(STORAGE_KEYS.branch, state.branch);
     try {
-      await triggerSyncWorkflow('', false, true);
-      const startedAt = Date.now() - 10000;
-      for (let i = 0; i < 12; i += 1) {
-        await new Promise((r) => setTimeout(r, 5000));
-        const runs = await ghRequest('/actions/workflows/sync.yml/runs?per_page=1');
-        const run = runs.workflow_runs && runs.workflow_runs[0];
-        if (run && new Date(run.created_at).getTime() >= startedAt && run.status === 'completed') {
-          const ytFile = await readJsonFile('data/yt_playlists.json', {
-            updated_at: null,
-            playlists: [],
-          });
-          state.ytPlaylists = (ytFile.data && ytFile.data.playlists) || [];
-          renderYtPlaylistSelect();
-          ytRefreshHint.textContent = 'Elenco YouTube Music aggiornato.';
-          return;
-        }
+      await ghRequest(`/actions/workflows/${WORKFLOW_FILE}`);
+    } catch (err) {
+      if (err.status === 404) {
+        err.message = `workflow ${WORKFLOW_FILE} non trovato nella repo, oppure il token non ha il permesso Actions`;
+      } else if (err.status === 403) {
+        err.message = 'il token non ha il permesso Actions sulla repo';
       }
-      ytRefreshHint.textContent = '';
-    } catch {
-      ytRefreshHint.textContent = '';
+      throw err;
     }
   }
+
+  // ---------------------------------------------------------------------------
+  // Aggiornamento elenco playlist YouTube Music (solo su richiesta)
+  // ---------------------------------------------------------------------------
+
+  async function refreshYtPlaylists() {
+    if (ytRefreshRunning) return;
+    ytRefreshRunning = true;
+    ytRefreshBtn.disabled = true;
+    const token = sessionToken;
+    const alive = () => token === sessionToken;
+
+    try {
+      ytRefreshHint.textContent = 'Avvio del workflow di aggiornamento...';
+      const knownIds = new Set((await listDispatchRuns()).map((r) => r.id));
+      await triggerSyncWorkflow('', true);
+
+      // 1. Trova il run appena avviato (il primo ID che prima non esisteva).
+      let run = null;
+      const appearDeadline = Date.now() + RUN_APPEAR_TIMEOUT_MS;
+      while (!run && Date.now() < appearDeadline) {
+        await sleep(POLL_INTERVAL_MS);
+        if (!alive()) return;
+        const fresh = (await listDispatchRuns()).filter((r) => !knownIds.has(r.id));
+        if (fresh.length > 0) {
+          run = fresh.reduce((a, b) => (new Date(a.created_at) <= new Date(b.created_at) ? a : b));
+        }
+      }
+      if (!run) {
+        ytRefreshHint.textContent =
+          'Workflow avviato ma non ancora visibile su GitHub. Riprova "Aggiorna stato" tra poco.';
+        return;
+      }
+
+      // 2. Aspetta che finisca.
+      ytRefreshHint.textContent = 'Lettura delle playlist da YouTube Music in corso...';
+      const completeDeadline = Date.now() + RUN_COMPLETE_TIMEOUT_MS;
+      while (run.status !== 'completed' && Date.now() < completeDeadline) {
+        await sleep(POLL_INTERVAL_MS);
+        if (!alive()) return;
+        run = await ghRequest(`/actions/runs/${encodeURIComponent(run.id)}`);
+      }
+      if (!alive()) return;
+      if (run.status !== 'completed') {
+        ytRefreshHint.textContent =
+          'L’aggiornamento sta impiegando più del previsto: controlla il log su GitHub Actions.';
+        return;
+      }
+      if (run.conclusion !== 'success') {
+        ytRefreshHint.textContent = `Aggiornamento non riuscito (${run.conclusion}). Controlla il log su GitHub Actions.`;
+        return;
+      }
+
+      const ytFile = await readJsonFile('data/yt_playlists.json', defaultYtPlaylists());
+      if (!alive()) return;
+      state.ytPlaylists = (ytFile.data && ytFile.data.playlists) || [];
+      renderYtPlaylistSelect();
+      ytRefreshHint.textContent = 'Elenco YouTube Music aggiornato.';
+    } catch (err) {
+      if (alive()) ytRefreshHint.textContent = `Errore aggiornamento elenco: ${err.message}`;
+    } finally {
+      ytRefreshRunning = false;
+      ytRefreshBtn.disabled = false;
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Rendering
+  // ---------------------------------------------------------------------------
 
   function renderStatus(statusData, latestRun) {
     const s = statusData || {};
@@ -250,11 +546,11 @@ document.addEventListener('DOMContentLoaded', () => {
     statPlaylists.textContent = String(summary.playlists_synced ?? 0);
     statAdded.textContent = String(summary.tracks_added ?? 0);
     statRemoved.textContent = String(summary.tracks_removed ?? 0);
-    const liveReviewCount = (state.reviewFile.data && state.reviewFile.data.items ? state.reviewFile.data.items.length : 0);
-    statReview.textContent = String(liveReviewCount);
+    const items = state.reviewFile.data && state.reviewFile.data.items;
+    statReview.textContent = String(Array.isArray(items) ? items.length : 0);
 
     statusBadge.className = 'status-pill';
-    if (latestRun && (latestRun.status === 'queued' || latestRun.status === 'in_progress')) {
+    if (latestRun && latestRun.status !== 'completed') {
       statusBadge.classList.add('status-warn');
       statusBadge.textContent = 'In corso';
     } else if (s.state === 'ok') {
@@ -269,26 +565,81 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     if (latestRun) {
-      actionRunInfo.innerHTML = `Ultimo workflow GitHub: <strong>${latestRun.status}</strong>${
-        latestRun.conclusion ? ` (${latestRun.conclusion})` : ''
-      } — <a class="link-btn" href="${latestRun.html_url}" target="_blank" rel="noopener">Apri log</a>`;
+      const parts = buildRichText([
+        'Ultimo workflow GitHub: ',
+        { strong: latestRun.status },
+        latestRun.conclusion ? ` (${latestRun.conclusion})` : '',
+      ]);
+      actionRunInfo.replaceChildren(...parts);
+      const runUrl = safeHttpsUrl(latestRun.html_url, ['github.com']);
+      if (runUrl) actionRunInfo.append(' — ', makeLink(runUrl, 'Apri log', 'link-btn'));
     } else {
       actionRunInfo.textContent = 'Nessuna esecuzione GitHub Actions registrata.';
     }
 
-    const errors = s.errors || [];
-    if (errors.length > 0) {
-      statusErrors.innerHTML = '';
-      errors.forEach((msg) => {
+    const errors = Array.isArray(s.errors) ? s.errors : [];
+    statusErrors.replaceChildren(
+      ...errors.map((msg) => {
         const p = document.createElement('p');
-        p.style.margin = '0.2rem 0';
-        p.textContent = msg;
-        statusErrors.appendChild(p);
-      });
-      statusErrors.hidden = false;
+        p.className = 'error-line';
+        p.textContent = String(msg);
+        return p;
+      })
+    );
+    statusErrors.hidden = errors.length === 0;
+  }
+
+  function configuredPlaylists() {
+    return (state.configFile.data && state.configFile.data.playlists) || [];
+  }
+
+  /**
+   * Decide quale voce di config.json aggiornare (o con quale ID crearne una nuova).
+   * - Stesso ID YouTube già configurato → si aggiorna quella voce.
+   * - Stesso nome (slug) senza conflitti di ID YouTube → si aggiorna quella voce e si
+   *   mantiene il suo ytmusic_id (così non si crea un doppione su YouTube Music).
+   * - Altrimenti si crea una voce nuova con uno slug libero (es. "mix-2").
+   */
+  function planPlaylistUpsert(playlists, name, ytId) {
+    const slug = slugify(name);
+    if (ytId) {
+      const byYt = playlists.find((p) => p.ytmusic_id === ytId);
+      if (byYt) return { id: byYt.id, existing: byYt };
+    }
+    const bySlug = playlists.find((p) => p.id === slug);
+    if (bySlug && (!ytId || !bySlug.ytmusic_id || bySlug.ytmusic_id === ytId)) {
+      return { id: slug, existing: bySlug };
+    }
+    const usedIds = new Set(playlists.map((p) => p.id));
+    let id = slug;
+    for (let n = 2; usedIds.has(id); n += 1) id = `${slug}-${n}`;
+    return { id, existing: null };
+  }
+
+  function currentDestinationYtId() {
+    const val = ytPlaylistSelect.value;
+    if (val === '__new__') return '';
+    if (val === '__manual__') return extractYtPlaylistId(ytPlaylistIdInput.value) || '';
+    return val;
+  }
+
+  function updateNameHint() {
+    const val = ytPlaylistSelect.value;
+    if (val !== '__new__' && val !== '__manual__') {
+      playlistNameHint.textContent = 'Nome impostato automaticamente dalla playlist selezionata.';
+      return;
+    }
+    const name = playlistNameInput.value.trim();
+    const ytId = currentDestinationYtId();
+    const plan = name ? planPlaylistUpsert(configuredPlaylists(), name, ytId) : null;
+    if (plan && plan.existing && plan.existing.ytmusic_id && !ytId) {
+      playlistNameHint.textContent =
+        `Esiste già la playlist configurata "${plan.existing.name || plan.existing.id}": ` +
+        'verrà aggiornata quella su YouTube Music, senza crearne una nuova.';
+    } else if (val === '__new__') {
+      playlistNameHint.textContent = 'Verrà creata una nuova playlist su YouTube Music con questo nome.';
     } else {
-      statusErrors.hidden = true;
-      statusErrors.innerHTML = '';
+      playlistNameHint.textContent = "Lascia l'ID vuoto per creare una nuova playlist con questo nome.";
     }
   }
 
@@ -298,75 +649,69 @@ document.addEventListener('DOMContentLoaded', () => {
 
     if (val !== '__new__' && val !== '__manual__') {
       const selected = state.ytPlaylists.find((pl) => pl.id === val);
-      if (selected) {
-        playlistNameInput.value = selected.title;
-      }
+      if (selected) playlistNameInput.value = selected.title;
       playlistNameInput.readOnly = true;
-      playlistNameHint.textContent = 'Nome impostato automaticamente dalla playlist selezionata.';
-    } else if (val === '__new__') {
-      playlistNameInput.readOnly = false;
-      if (state.selectedCsvName) {
-        playlistNameInput.value = state.selectedCsvName
-          .replace(/\.csv$/i, '')
-          .replace(/[_-]+/g, ' ')
-          .trim();
-      }
-      playlistNameHint.textContent =
-        'Verrà creata una nuova playlist su YouTube Music con questo nome.';
+      nameAutoFilled = true;
     } else {
+      const wasShowingYtTitle = playlistNameInput.readOnly;
       playlistNameInput.readOnly = false;
-      playlistNameHint.textContent =
-        "Lascia l'ID vuoto per creare una nuova playlist con questo nome.";
+      // Il nome viene riscritto solo se era compilato in automatico:
+      // un nome scritto a mano non viene mai toccato.
+      if (wasShowingYtTitle || nameAutoFilled) {
+        playlistNameInput.value = csvBaseName();
+        nameAutoFilled = true;
+      }
     }
+    updateNameHint();
   }
 
   function renderYtPlaylistSelect() {
     const previous = ytPlaylistSelect.value;
-    ytPlaylistSelect.innerHTML = '';
+    const options = [];
 
     const newOpt = document.createElement('option');
     newOpt.value = '__new__';
     newOpt.textContent = '+ Crea nuova playlist su YouTube Music';
-    ytPlaylistSelect.appendChild(newOpt);
+    options.push(newOpt);
 
     state.ytPlaylists
-      .filter((pl) => pl.id && pl.id !== 'LM')
+      .filter((pl) => pl && pl.id && pl.id !== 'LM')
       .forEach((pl) => {
         const opt = document.createElement('option');
         opt.value = pl.id;
-        opt.textContent = pl.title;
-        ytPlaylistSelect.appendChild(opt);
+        opt.textContent = pl.title || pl.id;
+        options.push(opt);
       });
 
     const manualOpt = document.createElement('option');
     manualOpt.value = '__manual__';
     manualOpt.textContent = 'Inserisci ID esistente manualmente...';
-    ytPlaylistSelect.appendChild(manualOpt);
+    options.push(manualOpt);
 
-    if (
-      previous &&
-      Array.from(ytPlaylistSelect.options).some((opt) => opt.value === previous)
-    ) {
-      ytPlaylistSelect.value = previous;
-    } else {
-      ytPlaylistSelect.value = '__new__';
-    }
+    ytPlaylistSelect.replaceChildren(...options);
+    ytPlaylistSelect.value = options.some((opt) => opt.value === previous) ? previous : '__new__';
 
     syncDestinationFields();
   }
 
   function renderConfiguredPlaylists() {
-    const playlists = state.configFile.data.playlists || [];
-    configuredPlaylistsEl.innerHTML = '';
+    const playlists = configuredPlaylists();
+    configuredPlaylistsEl.replaceChildren();
 
     if (playlists.length === 0) {
-      configuredPlaylistsEl.innerHTML = '<p class="empty-state">Nessuna playlist configurata.</p>';
+      const empty = document.createElement('p');
+      empty.className = 'empty-state';
+      empty.textContent = 'Nessuna playlist configurata.';
+      configuredPlaylistsEl.appendChild(empty);
       return;
     }
 
     playlists.forEach((pl) => {
+      const label = pl.name || pl.id;
+      const enabled = pl.enabled !== false;
+
       const card = document.createElement('div');
-      card.className = 'item-card';
+      card.className = enabled ? 'item-card' : 'item-card item-disabled';
 
       const top = document.createElement('div');
       top.className = 'item-top';
@@ -374,7 +719,13 @@ document.addEventListener('DOMContentLoaded', () => {
       const info = document.createElement('div');
       const title = document.createElement('div');
       title.className = 'item-title';
-      title.textContent = pl.name || pl.id;
+      title.textContent = label;
+      if (!enabled) {
+        const badge = document.createElement('span');
+        badge.className = 'badge badge-muted';
+        badge.textContent = 'Disattivata';
+        title.append(' ', badge);
+      }
 
       const meta = document.createElement('div');
       meta.className = 'item-meta';
@@ -392,19 +743,47 @@ document.addEventListener('DOMContentLoaded', () => {
       syncBtn.type = 'button';
       syncBtn.className = 'btn-secondary btn-sm';
       syncBtn.textContent = 'Sincronizza ora';
+      syncBtn.setAttribute('aria-label', `Sincronizza ora ${label}`);
+      syncBtn.disabled = !enabled;
       syncBtn.addEventListener('click', async () => {
         syncBtn.disabled = true;
         try {
-          await triggerSyncWorkflow(pl.id, false);
-          showToast(
-            `Sincronizzazione avviata per <strong>${pl.name || pl.id}</strong>. ` +
-              `<a href="https://github.com/${state.owner}/${state.repo}/actions" target="_blank" rel="noopener">Vedi avanzamento</a>`
-          );
+          await triggerSyncWorkflow(pl.id);
+          showToast(['Sincronizzazione avviata per ', { strong: label }, '.'], {
+            link: { href: actionsUrl(), label: 'Vedi avanzamento' },
+          });
           await loadAllData();
         } catch (err) {
-          showToast(`Errore avvio sincronizzazione: ${err.message}`);
+          showError('Errore avvio sincronizzazione', err);
         } finally {
-          syncBtn.disabled = false;
+          syncBtn.disabled = !enabled;
+        }
+      });
+
+      const toggleBtn = document.createElement('button');
+      toggleBtn.type = 'button';
+      toggleBtn.className = 'btn-secondary btn-sm';
+      toggleBtn.textContent = enabled ? 'Disattiva' : 'Attiva';
+      toggleBtn.setAttribute('aria-label', `${enabled ? 'Disattiva' : 'Attiva'} ${label}`);
+      toggleBtn.addEventListener('click', async () => {
+        toggleBtn.disabled = true;
+        try {
+          await updateJsonFile(
+            'data/config.json',
+            defaultConfig,
+            (data) => {
+              const target = (data.playlists || []).find((item) => item.id === pl.id);
+              if (!target) return false;
+              target.enabled = !enabled;
+              return true;
+            },
+            `${enabled ? 'Disattiva' : 'Attiva'} playlist ${pl.id}`
+          );
+          showToast(['Playlist ', { strong: label }, enabled ? ' disattivata.' : ' attivata.']);
+          await loadAllData();
+        } catch (err) {
+          showError('Errore aggiornamento playlist', err);
+          toggleBtn.disabled = false;
         }
       });
 
@@ -412,33 +791,32 @@ document.addEventListener('DOMContentLoaded', () => {
       removeBtn.type = 'button';
       removeBtn.className = 'btn-danger btn-sm';
       removeBtn.textContent = 'Rimuovi';
+      removeBtn.setAttribute('aria-label', `Rimuovi ${label} dalla configurazione`);
       removeBtn.addEventListener('click', async () => {
+        const ok = window.confirm(
+          `Rimuovere "${label}" dalla configurazione?\n\n` +
+            'La playlist su YouTube Music non viene cancellata, ma non sarà più sincronizzata.'
+        );
+        if (!ok) return;
         removeBtn.disabled = true;
         try {
-          const freshConfig = await readJsonFile('data/config.json', {
-            version: 1,
-            match_threshold: 85,
-            playlists: [],
-          });
-          freshConfig.data.playlists = (freshConfig.data.playlists || []).filter(
-            (item) => item.id !== pl.id
-          );
-          await writeRepoFile(
+          await updateJsonFile(
             'data/config.json',
-            JSON.stringify(freshConfig.data, null, 2) + '\n',
-            `Rimuove playlist ${pl.id} da config.json`,
-            freshConfig.sha
+            defaultConfig,
+            (data) => {
+              data.playlists = (data.playlists || []).filter((item) => item.id !== pl.id);
+            },
+            `Rimuove playlist ${pl.id} da config.json`
           );
-          showToast(`Playlist <strong>${pl.name || pl.id}</strong> rimossa dalla configurazione.`);
+          showToast(['Playlist ', { strong: label }, ' rimossa dalla configurazione.']);
           await loadAllData();
         } catch (err) {
-          showToast(`Errore rimozione playlist: ${err.message}`);
-        } finally {
+          showError('Errore rimozione playlist', err);
           removeBtn.disabled = false;
         }
       });
 
-      actions.append(syncBtn, removeBtn);
+      actions.append(syncBtn, toggleBtn, removeBtn);
       top.append(info, actions);
       card.appendChild(top);
       configuredPlaylistsEl.appendChild(card);
@@ -446,46 +824,56 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   async function saveManualMapping(item, mappingPayload) {
-    const freshMappings = await readJsonFile('data/mappings.json', { version: 1, tracks: {} });
-    const freshReview = await readJsonFile('data/review_queue.json', { version: 1, items: [] });
-
-    freshMappings.data.tracks = freshMappings.data.tracks || {};
-    freshMappings.data.tracks[item.track_key] = {
-      ...mappingPayload,
-      title: item.title,
-      artists: item.artists || [],
-      updated_at: new Date().toISOString(),
-    };
-
-    freshReview.data.items = (freshReview.data.items || []).filter(
-      (q) => q.track_key !== item.track_key
-    );
-
-    await writeRepoFile(
+    await updateJsonFile(
       'data/mappings.json',
-      JSON.stringify(freshMappings.data, null, 2) + '\n',
-      `Conferma manuale brano: ${item.title}`,
-      freshMappings.sha
+      defaultMappings,
+      (data) => {
+        data.tracks = data.tracks || {};
+        data.tracks[item.track_key] = {
+          ...mappingPayload,
+          title: item.title,
+          artists: item.artists || [],
+          updated_at: new Date().toISOString(),
+        };
+      },
+      `Conferma manuale brano: ${item.title}`
     );
-    await writeRepoFile(
-      'data/review_queue.json',
-      JSON.stringify(freshReview.data, null, 2) + '\n',
-      `Rimuove brano confermato dalla coda: ${item.title}`,
-      freshReview.sha
-    );
+
+    try {
+      await updateJsonFile(
+        'data/review_queue.json',
+        defaultReview,
+        (data) => {
+          const before = (data.items || []).length;
+          data.items = (data.items || []).filter((q) => q.track_key !== item.track_key);
+          return data.items.length !== before;
+        },
+        `Rimuove brano confermato dalla coda: ${item.title}`
+      );
+    } catch (err) {
+      throw new Error(
+        `abbinamento salvato, ma il brano non è stato tolto dalla coda (${err.message}). ` +
+          'Verrà ignorato alla prossima sincronizzazione.'
+      );
+    }
   }
 
   function renderReviewQueue() {
-    const items = state.reviewFile.data.items || [];
+    const items = (state.reviewFile.data && state.reviewFile.data.items) || [];
     reviewCountBadge.textContent = String(items.length);
-    reviewListEl.innerHTML = '';
+    reviewListEl.replaceChildren();
 
     if (items.length === 0) {
-      reviewListEl.innerHTML = '<p class="empty-state">Nessun brano dubbio in attesa.</p>';
+      const empty = document.createElement('p');
+      empty.className = 'empty-state';
+      empty.textContent = 'Nessun brano dubbio in attesa.';
+      reviewListEl.appendChild(empty);
       return;
     }
 
     items.forEach((item) => {
+      const trackLabel = item.title || item.track_key || 'brano';
+
       const card = document.createElement('div');
       card.className = 'item-card';
 
@@ -495,7 +883,7 @@ document.addEventListener('DOMContentLoaded', () => {
       const info = document.createElement('div');
       const title = document.createElement('div');
       title.className = 'item-title';
-      title.textContent = item.title;
+      title.textContent = trackLabel;
 
       const meta = document.createElement('div');
       meta.className = 'item-meta';
@@ -508,14 +896,15 @@ document.addEventListener('DOMContentLoaded', () => {
       ignoreBtn.type = 'button';
       ignoreBtn.className = 'btn-danger btn-sm';
       ignoreBtn.textContent = 'Ignora brano';
+      ignoreBtn.setAttribute('aria-label', `Ignora ${trackLabel}`);
       ignoreBtn.addEventListener('click', async () => {
         ignoreBtn.disabled = true;
         try {
           await saveManualMapping(item, { status: 'ignored', source: 'manual' });
-          showToast(`Brano <strong>${item.title}</strong> ignorato permanentemente.`);
+          showToast(['Brano ', { strong: trackLabel }, ' ignorato permanentemente.']);
           await loadAllData();
         } catch (err) {
-          showToast(`Errore salvataggio: ${err.message}`);
+          showError('Errore salvataggio', err);
           ignoreBtn.disabled = false;
         }
       });
@@ -550,13 +939,10 @@ document.addEventListener('DOMContentLoaded', () => {
         const cActions = document.createElement('div');
         cActions.className = 'item-actions';
 
-        if (cand.url) {
-          const link = document.createElement('a');
-          link.className = 'link-btn';
-          link.href = cand.url;
-          link.target = '_blank';
-          link.rel = 'noopener';
-          link.textContent = 'Ascolta';
+        const candUrl = safeHttpsUrl(cand.url);
+        if (candUrl) {
+          const link = makeLink(candUrl, 'Ascolta', 'link-btn');
+          link.setAttribute('aria-label', `Ascolta ${cand.title}`);
           cActions.appendChild(link);
         }
 
@@ -564,6 +950,7 @@ document.addEventListener('DOMContentLoaded', () => {
         chooseBtn.type = 'button';
         chooseBtn.className = 'btn-primary btn-sm';
         chooseBtn.textContent = 'Scegli questa';
+        chooseBtn.setAttribute('aria-label', `Scegli "${cand.title}" per ${trackLabel}`);
         chooseBtn.addEventListener('click', async () => {
           chooseBtn.disabled = true;
           try {
@@ -575,12 +962,14 @@ document.addEventListener('DOMContentLoaded', () => {
               ytmusic_title: cand.title,
               ytmusic_artists: cand.artists || [],
             });
-            showToast(
-              `Abbinamento salvato per <strong>${item.title}</strong>. Premi "Sincronizza tutto ora" per applicarlo.`
-            );
+            showToast([
+              'Abbinamento salvato per ',
+              { strong: trackLabel },
+              '. Premi "Sincronizza tutto ora" per applicarlo.',
+            ]);
             await loadAllData();
           } catch (err) {
-            showToast(`Errore salvataggio: ${err.message}`);
+            showError('Errore salvataggio', err);
             chooseBtn.disabled = false;
           }
         });
@@ -596,14 +985,32 @@ document.addEventListener('DOMContentLoaded', () => {
       const manualInput = document.createElement('input');
       manualInput.type = 'text';
       manualInput.placeholder = 'Oppure incolla link o ID YouTube Music (es. dQw4w9WgXcQ)';
+      manualInput.setAttribute('aria-label', `Link o ID YouTube Music per ${trackLabel}`);
 
       const manualBtn = document.createElement('button');
       manualBtn.type = 'button';
       manualBtn.className = 'btn-secondary btn-sm';
       manualBtn.textContent = 'Usa questo link';
+      manualBtn.setAttribute('aria-label', `Usa il link inserito per ${trackLabel}`);
+
+      const manualError = document.createElement('p');
+      manualError.className = 'error-message field-error';
+      manualError.setAttribute('role', 'alert');
+      manualError.hidden = true;
+
+      manualInput.addEventListener('input', () => {
+        manualError.hidden = true;
+      });
+
       manualBtn.addEventListener('click', async () => {
+        if (!manualInput.value.trim()) return;
         const vid = extractYtVideoId(manualInput.value);
-        if (!vid) return;
+        if (!vid) {
+          manualError.textContent =
+            'Link o ID non valido: serve il link di un brano (watch?v=…, youtu.be/…) o un ID di 11 caratteri.';
+          manualError.hidden = false;
+          return;
+        }
         manualBtn.disabled = true;
         try {
           await saveManualMapping(item, {
@@ -614,33 +1021,34 @@ document.addEventListener('DOMContentLoaded', () => {
             ytmusic_title: item.title,
             ytmusic_artists: item.artists || [],
           });
-          showToast(`ID YouTube Music salvato per <strong>${item.title}</strong>.`);
+          showToast(['ID YouTube Music salvato per ', { strong: trackLabel }, '.']);
           await loadAllData();
         } catch (err) {
-          showToast(`Errore salvataggio: ${err.message}`);
+          showError('Errore salvataggio', err);
           manualBtn.disabled = false;
         }
       });
 
       manualRow.append(manualInput, manualBtn);
-      card.append(candidatesWrap, manualRow);
+      card.append(candidatesWrap, manualRow, manualError);
       reviewListEl.appendChild(card);
     });
   }
 
   async function loadAllData() {
-    const [statusFile, configFile, mappingsFile, reviewFile, ytFile, runsRes] =
-      await Promise.all([
-        readJsonFile('data/status.json', { last_run: null, state: 'idle', summary: {}, errors: [] }),
-        readJsonFile('data/config.json', { version: 1, match_threshold: 85, playlists: [] }),
-        readJsonFile('data/mappings.json', { version: 1, tracks: {} }),
-        readJsonFile('data/review_queue.json', { version: 1, items: [] }),
-        readJsonFile('data/yt_playlists.json', { updated_at: null, playlists: [] }),
-        ghRequest('/actions/workflows/sync.yml/runs?per_page=1').catch(() => ({ workflow_runs: [] })),
-      ]);
+    const token = sessionToken;
+    const [statusFile, configFile, reviewFile, ytFile, runsRes] = await Promise.all([
+      readJsonFile('data/status.json', defaultStatus()),
+      readJsonFile('data/config.json', defaultConfig()),
+      readJsonFile('data/review_queue.json', defaultReview()),
+      readJsonFile('data/yt_playlists.json', defaultYtPlaylists()),
+      ghRequest(`/actions/workflows/${WORKFLOW_FILE}/runs?per_page=1`).catch(() => ({
+        workflow_runs: [],
+      })),
+    ]);
+    if (token !== sessionToken) return;
 
     state.configFile = configFile;
-    state.mappingsFile = mappingsFile;
     state.reviewFile = reviewFile;
     state.ytPlaylists = (ytFile.data && ytFile.data.playlists) || [];
 
@@ -651,39 +1059,80 @@ document.addEventListener('DOMContentLoaded', () => {
     renderReviewQueue();
   }
 
+  // ---------------------------------------------------------------------------
+  // CSV
+  // ---------------------------------------------------------------------------
+
+  function resetCsvSelection() {
+    state.selectedCsvText = '';
+    state.selectedCsvName = '';
+    csvFileInput.value = '';
+    dropzoneLabel.textContent = DROPZONE_DEFAULT_LABEL;
+    csvPreviewInfo.textContent = 'Nessun file selezionato';
+    csvPreviewInfo.classList.remove('meta-warning');
+  }
+
   function handleSelectedCsv(file) {
     if (!file) return;
     const reader = new FileReader();
+    reader.onerror = () => {
+      uploadError.textContent = `Impossibile leggere il file: ${reader.error ? reader.error.message : 'errore sconosciuto'}`;
+      uploadError.hidden = false;
+    };
     reader.onload = () => {
-      const text = String(reader.result || '');
-      const lines = text
-        .split(/\r?\n/)
-        .map((l) => l.trim())
-        .filter(Boolean);
-      const trackCount = Math.max(0, lines.length - 1);
+      const text = String(reader.result || '').replace(/^﻿/, '');
+      const rows = parseCsv(text);
+      const header = rows[0] || [];
+      const trackCount = Math.max(0, rows.length - 1);
+      const looksLikeExportify = header.some((h) => /track\s*(name|uri)/i.test(h.trim()));
 
       state.selectedCsvText = text;
       state.selectedCsvName = file.name;
       dropzoneLabel.textContent = `File caricato: ${file.name}`;
-      csvPreviewInfo.textContent = `${trackCount} brani rilevati nel CSV`;
+      csvPreviewInfo.textContent = looksLikeExportify
+        ? `${trackCount} brani rilevati nel CSV`
+        : `${trackCount} righe rilevate · Attenzione: intestazioni diverse da quelle di Exportify (manca "Track Name"/"Track URI")`;
+      csvPreviewInfo.classList.toggle('meta-warning', !looksLikeExportify);
 
-      if (!playlistNameInput.readOnly && !playlistNameInput.value.trim()) {
-        playlistNameInput.value = file.name.replace(/\.csv$/i, '').replace(/[_-]+/g, ' ').trim();
+      if (!playlistNameInput.readOnly && nameAutoFilled) {
+        playlistNameInput.value = csvBaseName();
+        nameAutoFilled = true;
       }
+      updateNameHint();
       uploadError.hidden = true;
     };
     reader.readAsText(file, 'utf-8');
   }
 
-  async function unlockDashboard() {
+  // ---------------------------------------------------------------------------
+  // Sessione
+  // ---------------------------------------------------------------------------
+
+  function showDashboard() {
     authSection.hidden = true;
     dashboard.hidden = false;
     logoutBtn.hidden = false;
-    await loadAllData();
-    autoRefreshYtPlaylistsOnLoad();
   }
 
-  function lockDashboard() {
+  function resetDashboardData() {
+    state.configFile = { data: defaultConfig(), sha: null };
+    state.reviewFile = { data: defaultReview(), sha: null };
+    state.ytPlaylists = [];
+    resetCsvSelection();
+    playlistNameInput.value = '';
+    playlistNameInput.readOnly = false;
+    nameAutoFilled = true;
+    ytPlaylistIdInput.value = '';
+    ytRefreshHint.textContent = '';
+    uploadError.hidden = true;
+    renderStatus(defaultStatus(), null);
+    renderYtPlaylistSelect();
+    renderConfiguredPlaylists();
+    renderReviewQueue();
+  }
+
+  function lockDashboard(message = '') {
+    sessionToken += 1;
     localStorage.removeItem(STORAGE_KEYS.pat);
     state.pat = '';
     dashboard.hidden = true;
@@ -691,6 +1140,40 @@ document.addEventListener('DOMContentLoaded', () => {
     authSection.hidden = false;
     patInput.value = '';
     hideToast();
+    resetDashboardData();
+    if (message) {
+      authError.textContent = message;
+      authError.hidden = false;
+    } else {
+      authError.hidden = true;
+    }
+  }
+
+  /** Carica i dati; disconnette solo se il token non è più valido (401). */
+  async function loadDashboardData() {
+    try {
+      await loadAllData();
+    } catch (err) {
+      if (err.status === 401) {
+        lockDashboard('Il token non è più valido o è scaduto: inseriscine uno nuovo.');
+      } else {
+        showError('Impossibile caricare i dati (premi "Aggiorna stato" per riprovare)', err);
+      }
+    }
+  }
+
+  async function resumeSession() {
+    showDashboard();
+    try {
+      await verifyAccess();
+    } catch (err) {
+      if (err.status === 401) {
+        lockDashboard('Il token non è più valido o è scaduto: inseriscine uno nuovo.');
+        return;
+      }
+      showError('Verifica accesso non riuscita', err);
+    }
+    await loadDashboardData();
   }
 
   authForm.addEventListener('submit', async (event) => {
@@ -707,21 +1190,26 @@ document.addEventListener('DOMContentLoaded', () => {
     state.repo = repo;
 
     try {
-      await ghRequest('');
-      localStorage.setItem(STORAGE_KEYS.pat, pat);
-      localStorage.setItem(STORAGE_KEYS.owner, owner);
-      localStorage.setItem(STORAGE_KEYS.repo, repo);
-      await unlockDashboard();
+      await verifyAccess();
     } catch (err) {
       state.pat = '';
-      authError.textContent = `Accesso non riuscito (${err.message}). Controlla PAT e permessi sulla repo.`;
+      authError.textContent = `Accesso non riuscito: ${err.message}. Controlla PAT, owner, repo e permessi.`;
       authError.hidden = false;
-    } finally {
       authSubmitBtn.disabled = false;
+      return;
     }
+
+    localStorage.setItem(STORAGE_KEYS.pat, pat);
+    localStorage.setItem(STORAGE_KEYS.owner, owner);
+    localStorage.setItem(STORAGE_KEYS.repo, repo);
+    patInput.value = '';
+    authSubmitBtn.disabled = false;
+    showDashboard();
+    await loadDashboardData();
   });
 
-  logoutBtn.addEventListener('click', lockDashboard);
+  logoutBtn.addEventListener('click', () => lockDashboard());
+  toastCloseBtn.addEventListener('click', hideToast);
 
   refreshBtn.addEventListener('click', async () => {
     refreshBtn.disabled = true;
@@ -729,7 +1217,11 @@ document.addEventListener('DOMContentLoaded', () => {
       await loadAllData();
       showToast('Stato aggiornato.');
     } catch (err) {
-      showToast(`Errore aggiornamento: ${err.message}`);
+      if (err.status === 401) {
+        lockDashboard('Il token non è più valido o è scaduto: inseriscine uno nuovo.');
+      } else {
+        showError('Errore aggiornamento', err);
+      }
     } finally {
       refreshBtn.disabled = false;
     }
@@ -738,20 +1230,25 @@ document.addEventListener('DOMContentLoaded', () => {
   syncAllBtn.addEventListener('click', async () => {
     syncAllBtn.disabled = true;
     try {
-      await triggerSyncWorkflow('', false);
-      showToast(
-        `Sincronizzazione completa avviata. ` +
-          `<a href="https://github.com/${state.owner}/${state.repo}/actions" target="_blank" rel="noopener">Apri log GitHub Actions</a>`
-      );
+      await triggerSyncWorkflow('');
+      showToast('Sincronizzazione completa avviata.', {
+        link: { href: actionsUrl(), label: 'Apri log GitHub Actions' },
+      });
       await loadAllData();
     } catch (err) {
-      showToast(`Errore avvio sincronizzazione: ${err.message}`);
+      showError('Errore avvio sincronizzazione', err);
     } finally {
       syncAllBtn.disabled = false;
     }
   });
 
+  ytRefreshBtn.addEventListener('click', refreshYtPlaylists);
   ytPlaylistSelect.addEventListener('change', syncDestinationFields);
+  ytPlaylistIdInput.addEventListener('input', updateNameHint);
+  playlistNameInput.addEventListener('input', () => {
+    nameAutoFilled = playlistNameInput.value.trim() === '';
+    updateNameHint();
+  });
 
   dropzone.addEventListener('click', () => csvFileInput.click());
   dropzone.addEventListener('keydown', (e) => {
@@ -786,92 +1283,100 @@ document.addEventListener('DOMContentLoaded', () => {
     event.preventDefault();
     uploadError.hidden = true;
 
-    if (!state.selectedCsvText) {
-      uploadError.textContent = 'Seleziona prima un file CSV esportato da Exportify/Spotify.';
+    const fail = (msg) => {
+      uploadError.textContent = msg;
       uploadError.hidden = false;
+    };
+
+    if (!state.selectedCsvText) {
+      fail('Seleziona prima un file CSV esportato da Exportify/Spotify.');
       return;
     }
 
     const selectedDest = ytPlaylistSelect.value;
     let ytId = '';
     if (selectedDest === '__manual__') {
-      ytId = ytPlaylistIdInput.value.trim();
+      const parsed = extractYtPlaylistId(ytPlaylistIdInput.value);
+      if (parsed === null) {
+        fail('ID playlist YouTube Music non valido: incolla l’ID (es. PL…) o il link con "list=".');
+        return;
+      }
+      ytId = parsed;
     } else if (selectedDest !== '__new__') {
       ytId = selectedDest;
     }
 
     const name = playlistNameInput.value.trim();
     if (!name) {
-      uploadError.textContent = 'Inserisci un nome per la playlist.';
-      uploadError.hidden = false;
+      fail('Inserisci un nome per la playlist.');
       return;
     }
 
-    const slug = slugify(name);
-    const csvFilename = `${slug}.csv`;
-    const dryRun = dryRunCheck.checked;
     const syncDeletions = syncDeletionsCheck.checked;
+    const alreadyLinked = ytId && configuredPlaylists().some((p) => p.ytmusic_id === ytId);
+    if (syncDeletions && ytId && !alreadyLinked) {
+      const ok = window.confirm(
+        'Stai collegando una playlist YouTube Music già esistente con la rimozione attiva.\n\n' +
+          'Tutti i brani di quella playlist che non sono nel CSV verranno RIMOSSI da YouTube Music.\n\n' +
+          'Continuare?'
+      );
+      if (!ok) return;
+    }
 
+    const csvText = state.selectedCsvText;
     uploadSubmitBtn.disabled = true;
     try {
-      await writeRepoFile(
-        `data/csv/${csvFilename}`,
-        state.selectedCsvText,
-        `Carica CSV playlist ${name}`
-      );
+      const currentConfig = await readJsonFile('data/config.json', defaultConfig());
+      const plan = planPlaylistUpsert(currentConfig.data.playlists || [], name, ytId);
+      const targetId = plan.id;
+      const csvFilename = `${slugify(targetId)}.csv`;
 
-      const freshConfig = await readJsonFile('data/config.json', {
-        version: 1,
-        match_threshold: 85,
-        playlists: [],
-      });
-      const playlists = freshConfig.data.playlists || [];
-      const newEntry = {
-        id: slug,
-        name,
-        csv_file: csvFilename,
-        ytmusic_id: ytId,
-        sync_deletions: syncDeletions,
-        enabled: true,
-      };
-      const idx = playlists.findIndex(
-        (p) => (ytId && p.ytmusic_id === ytId) || p.id === slug
-      );
-      const targetId = idx >= 0 ? playlists[idx].id : slug;
-      if (idx >= 0) {
-        playlists[idx] = { ...newEntry, id: targetId };
-      } else {
-        playlists.push(newEntry);
-      }
-      freshConfig.data.playlists = playlists;
+      await putFileWithRetry(`data/csv/${csvFilename}`, csvText, `Carica CSV playlist ${name}`);
 
-      await writeRepoFile(
+      await updateJsonFile(
         'data/config.json',
-        JSON.stringify(freshConfig.data, null, 2) + '\n',
-        `Aggiorna config.json per playlist ${name}`,
-        freshConfig.sha
+        defaultConfig,
+        (data) => {
+          data.playlists = data.playlists || [];
+          const idx = data.playlists.findIndex((p) => p.id === targetId);
+          const prev = idx >= 0 ? data.playlists[idx] : null;
+          const entry = {
+            ...(prev || {}),
+            id: targetId,
+            name,
+            csv_file: csvFilename,
+            // Se non è indicata una destinazione si mantiene quella già collegata:
+            // così ricaricare lo stesso CSV non crea un doppione su YouTube Music.
+            ytmusic_id: ytId || (prev && prev.ytmusic_id) || '',
+            sync_deletions: syncDeletions,
+            enabled: true,
+          };
+          if (idx >= 0) data.playlists[idx] = entry;
+          else data.playlists.push(entry);
+        },
+        `Aggiorna config.json per playlist ${name}`
       );
 
-      await triggerSyncWorkflow(targetId, dryRun);
+      await triggerSyncWorkflow(targetId);
 
-      showToast(
-        `CSV caricato e sincronizzazione ${dryRun ? '(dry-run) ' : ''}avviata per <strong>${name}</strong>. ` +
-          `<a href="https://github.com/${state.owner}/${state.repo}/actions" target="_blank" rel="noopener">Segui il log</a>`
-      );
+      showToast(['CSV caricato e sincronizzazione avviata per ', { strong: name }, '.'], {
+        link: { href: actionsUrl(), label: 'Segui il log' },
+      });
+      resetCsvSelection();
+      playlistNameInput.value = '';
+      nameAutoFilled = true;
+      ytPlaylistIdInput.value = '';
       await loadAllData();
     } catch (err) {
-      uploadError.textContent = `Errore durante il caricamento: ${err.message}`;
-      uploadError.hidden = false;
+      fail(`Errore durante il caricamento: ${err.message}`);
     } finally {
       uploadSubmitBtn.disabled = false;
     }
   });
 
+  ownerInput.value = state.owner;
+  repoInput.value = state.repo;
   if (state.pat) {
-    ownerInput.value = state.owner;
-    repoInput.value = state.repo;
-    unlockDashboard().catch(() => {
-      lockDashboard();
-    });
+    resumeSession();
   }
 });

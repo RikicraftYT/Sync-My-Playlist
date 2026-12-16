@@ -24,6 +24,11 @@
   box-sizing: border-box;
 }
 
+/* Le classi con display: flex/grid non devono annullare l'attributo hidden. */
+[hidden] {
+  display: none !important;
+}
+
 body {
   margin: 0;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
@@ -195,6 +200,31 @@ body {
   color: var(--text-muted);
 }
 
+.dropzone-meta.meta-warning {
+  color: var(--warning-text);
+}
+
+.select-row {
+  display: flex;
+  gap: 0.5rem;
+  align-items: stretch;
+}
+
+.select-row select {
+  flex: 1;
+  min-width: 0;
+}
+
+.select-row .btn-sm {
+  flex: none;
+  white-space: nowrap;
+}
+
+.field input[readonly] {
+  opacity: 0.75;
+  cursor: default;
+}
+
 .checks {
   display: flex;
   flex-direction: column;
@@ -334,6 +364,16 @@ button:disabled {
   gap: 0.75rem;
 }
 
+.badge-muted {
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.item-disabled .item-title,
+.item-disabled .item-meta {
+  opacity: 0.6;
+}
+
 .item-card {
   background-color: var(--surface-elevated);
   border: 1px solid var(--border);
@@ -431,12 +471,44 @@ button:disabled {
 }
 
 .toast {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
   padding: 0.8rem 1rem;
   border-radius: 10px;
   background-color: var(--ok-bg);
   border: 1px solid rgba(62, 207, 142, 0.35);
   color: var(--ok-text);
   font-size: 0.9rem;
+}
+
+.toast-error {
+  background-color: var(--error-bg);
+  border-color: rgba(248, 113, 113, 0.35);
+  color: var(--error);
+}
+
+.toast-message {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.toast-close {
+  flex: none;
+  background: none;
+  border: none;
+  color: inherit;
+  font-size: 1.2rem;
+  line-height: 1;
+  padding: 0 0.2rem;
+  cursor: pointer;
+  opacity: 0.8;
+}
+
+.toast-close:hover {
+  opacity: 1;
 }
 
 .toast a {
@@ -448,6 +520,14 @@ button:disabled {
   margin: 0;
   color: var(--error);
   font-size: 0.88rem;
+}
+
+.field-error {
+  font-size: 0.82rem;
+}
+
+.error-line {
+  margin: 0.2rem 0;
 }
 
 .error-box {
@@ -482,10 +562,6 @@ button:disabled {
 
   .stats-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .actions {
-    justify-content: stretch;
   }
 
   .actions button {

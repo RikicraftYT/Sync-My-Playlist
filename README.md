@@ -10,3 +10,49 @@ Web app personale e gratuita per trasferire e sincronizzare playlist da Spotify 
 - Memoria permanente degli abbinamenti già verificati.
 - Coda di revisione manuale per i brani dubbi con anteprima dei candidati trovati.
 - Sincronizzazione delle aggiunte e delle rimozioni su YouTube Music tramite automazione giornaliera o avvio immediato.
+- Attivazione/disattivazione delle singole playlist senza rimuoverle.
+
+## Come funziona
+
+Questa repo contiene solo la web app statica (`index.html`, `app.js`, `style.css`), pubblicata con GitHub Pages.
+I dati e l'automazione stanno in una **repo privata separata** (predefinita: `RikicraftYT/Sync-My-Playlist-Data`), che la web app legge e scrive tramite l'API di GitHub.
+
+Struttura attesa della repo dati (sul branch predefinito):
+
+| Percorso | Contenuto |
+| --- | --- |
+| `data/config.json` | Playlist configurate (`id`, `name`, `csv_file`, `ytmusic_id`, `sync_deletions`, `enabled`) |
+| `data/csv/<id>.csv` | CSV caricati dalla web app |
+| `data/mappings.json` | Abbinamenti brano → video YouTube Music già verificati |
+| `data/review_queue.json` | Brani dubbi da confermare a mano |
+| `data/status.json` | Esito dell'ultima sincronizzazione |
+| `data/yt_playlists.json` | Elenco delle playlist del tuo account YouTube Music |
+| `.github/workflows/sync.yml` | Workflow di sincronizzazione |
+
+Il workflow `sync.yml` deve accettare `workflow_dispatch` con questi input:
+
+- `playlist`: ID della playlist da sincronizzare (vuoto = tutte);
+- `dry_run`: booleano; la web app invia sempre `false`;
+- `refresh_yt_only`: booleano; se `true` aggiorna solo `data/yt_playlists.json`.
+
+## Token di accesso (PAT)
+
+Usa un **fine-grained personal access token** limitato alla sola repo dati, con:
+
+- *Contents*: lettura e scrittura;
+- *Actions*: lettura e scrittura;
+- *Metadata*: sola lettura (obbligatorio).
+
+Il token resta salvato solo nel `localStorage` del browser che usi. Al login la web app verifica che il token possa scrivere nella repo e vedere il workflow.
+Premi **Disconnetti** sui dispositivi condivisi.
+
+## Note sulla sicurezza
+
+- La pagina ha una Content-Security-Policy restrittiva: carica solo i propri file e contatta solo `api.github.com`.
+- Tutti i dati letti dalla repo (titoli dei brani, nomi delle playlist, messaggi di errore) vengono mostrati come testo, mai come HTML. Si aprono solo link `https`.
+
+## Note d'uso
+
+- L'elenco delle playlist YouTube Music si aggiorna solo premendo **Aggiorna elenco**. Ogni aggiornamento avvia un workflow e consuma minuti di GitHub Actions.
+- Se ricarichi un CSV con lo stesso nome di una playlist già configurata, viene aggiornata la stessa playlist YouTube Music e non ne viene creata una nuova.
+- Con **Rimuovi da YouTube Music i brani tolti dal CSV** attivo, collegando una playlist YouTube già esistente vengono rimossi tutti i suoi brani che non sono nel CSV. La web app chiede conferma prima di procedere.

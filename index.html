@@ -3,7 +3,11 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Web app personale per sincronizzare playlist Spotify (CSV Exportify) con YouTube Music tramite GitHub Actions.">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src https://api.github.com; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
   <title>Sync My Playlist</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -26,7 +30,8 @@
       <section id="auth-section" class="card" aria-labelledby="auth-title">
         <h2 id="auth-title" class="section-title">Accesso personale</h2>
         <p class="helper-text">
-          Inserisci il tuo Personal Access Token (PAT) di GitHub con permessi sulla repo privata dei dati.
+          Inserisci un Personal Access Token (PAT) <strong>fine-grained</strong> di GitHub limitato alla sola repo privata dei dati,
+          con permessi <em>Contents</em> e <em>Actions</em> in lettura e scrittura.
           Resta salvato solo nel browser di questo dispositivo.
         </p>
 
@@ -63,7 +68,10 @@
 
       <!-- Dashboard principale -->
       <div id="dashboard" class="dashboard" hidden>
-        <div id="toast-banner" class="toast" role="status" aria-live="polite" hidden></div>
+        <div id="toast-banner" class="toast" role="status" aria-live="polite" hidden>
+          <span id="toast-message" class="toast-message"></span>
+          <button type="button" id="toast-close-btn" class="toast-close" aria-label="Chiudi messaggio">×</button>
+        </div>
 
         <!-- Sezione 1: Stato sincronizzazione -->
         <section class="card" aria-labelledby="status-title">
@@ -124,11 +132,16 @@
             <div class="two-cols">
               <div class="field">
                 <label for="yt-playlist-select">Playlist YouTube Music di destinazione</label>
-                <select id="yt-playlist-select">
-                  <option value="__new__">+ Crea nuova playlist su YouTube Music</option>
-                  <option value="__manual__">Inserisci ID esistente manualmente...</option>
-                </select>
-                <span id="yt-refresh-hint" class="dropzone-meta"></span>
+                <div class="select-row">
+                  <select id="yt-playlist-select">
+                    <option value="__new__">+ Crea nuova playlist su YouTube Music</option>
+                    <option value="__manual__">Inserisci ID esistente manualmente...</option>
+                  </select>
+                  <button type="button" id="yt-refresh-btn" class="btn-secondary btn-sm" title="Rilegge l'elenco delle playlist dal tuo account YouTube Music (avvia un workflow)">
+                    Aggiorna elenco
+                  </button>
+                </div>
+                <span id="yt-refresh-hint" class="dropzone-meta" aria-live="polite"></span>
               </div>
 
               <div class="field">
@@ -143,7 +156,7 @@
             </div>
 
             <div id="manual-yt-id-wrapper" class="field" hidden>
-              <label for="yt-playlist-id-input">ID playlist YouTube Music (lascia vuoto per crearla nuova)</label>
+              <label for="yt-playlist-id-input">ID o link della playlist YouTube Music (lascia vuoto per crearla nuova)</label>
               <input
                 type="text"
                 id="yt-playlist-id-input"
@@ -156,10 +169,6 @@
               <label class="checkbox-row">
                 <input type="checkbox" id="sync-deletions-check" checked>
                 <span>Rimuovi da YouTube Music i brani tolti dal CSV</span>
-              </label>
-              <label class="checkbox-row">
-                <input type="checkbox" id="dry-run-check">
-                <span>Solo prova (dry-run, nessuna modifica reale)</span>
               </label>
             </div>
 
