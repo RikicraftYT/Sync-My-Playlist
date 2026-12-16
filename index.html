@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Sync My Playlist</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="app-header">
+      <div class="brand">
+        <h1>Sync My Playlist</h1>
+        <span class="badge">Bozza v0.1</span>
+      </div>
+      <p class="subtitle">Trasferisci e sincronizza le tue playlist tra piattaforme musicali.</p>
+    </header>
+
+    <main class="main-content">
+      <section class="card" aria-labelledby="sync-form-title">
+        <h2 id="sync-form-title" class="section-title">Configura sincronizzazione</h2>
+
+        <form id="sync-form" novalidate>
+          <div class="platform-grid">
+            <div class="field">
+              <label for="source-platform">Piattaforma sorgente</label>
+              <select id="source-platform" name="source">
+                <option value="Spotify" selected>Spotify</option>
+                <option value="YouTube Music">YouTube Music</option>
+                <option value="Apple Music">Apple Music</option>
+                <option value="Tidal">Tidal</option>
+                <option value="Deezer">Deezer</option>
+              </select>
+            </div>
+
+            <div class="swap-wrapper">
+              <button
+                type="button"
+                id="swap-btn"
+                class="btn-icon"
+                title="Inverti sorgente e destinazione"
+                aria-label="Inverti piattaforma sorgente e destinazione"
+              >
+                ⇄
+              </button>
+            </div>
+
+            <div class="field">
+              <label for="target-platform">Piattaforma destinazione</label>
+              <select id="target-platform" name="target">
+                <option value="Spotify">Spotify</option>
+                <option value="YouTube Music" selected>YouTube Music</option>
+                <option value="Apple Music">Apple Music</option>
+                <option value="Tidal">Tidal</option>
+                <option value="Deezer">Deezer</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="playlist-input">URL o nome della playlist</label>
+            <input
+              type="text"
+              id="playlist-input"
+              name="playlist"
+              placeholder="Es. https://open.spotify.com/playlist/... oppure Allenamento 2026"
+              autocomplete="off"
+            >
+          </div>
+
+          <p id="form-error" class="error-message" role="alert" hidden></p>
+
+          <div class="actions">
+            <button type="submit" class="btn-primary">Simula sincronizzazione</button>
+          </div>
+        </form>
+      </section>
+
+      <section id="preview-section" class="card preview-card" aria-live="polite">
+        <p class="empty-state">
+          Seleziona sorgente, destinazione e playlist, poi avvia una simulazione locale.
+        </p>
+      </section>
+    </main>
+
+    <footer class="app-footer">
+      <p>Sync My Playlist — Prototipo iniziale statico (HTML / CSS / JS)</p>
+    </footer>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
