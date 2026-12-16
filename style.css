@@ -1015,6 +1015,16 @@ button:disabled {
   color: var(--text-muted);
 }
 
+.item-warning {
+  margin: 0.1rem 0 0;
+  padding: 0.45rem 0.65rem;
+  border-radius: var(--radius-sm);
+  font-size: 0.78rem;
+  line-height: 1.4;
+  color: var(--warn);
+  background: var(--warn-soft);
+}
+
 .link-row {
   display: flex;
   align-items: center;

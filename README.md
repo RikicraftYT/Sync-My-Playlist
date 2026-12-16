@@ -46,6 +46,12 @@ Usa un **fine-grained personal access token** limitato alla sola repo dati, con:
 Il token resta salvato solo nel `localStorage` del browser che usi. Al login la web app verifica che il token possa scrivere nella repo e vedere il workflow.
 Premi **Disconnetti** sui dispositivi condivisi.
 
+## Protezioni
+
+- Cambiare la playlist YouTube Music collegata chiede conferma, e avvisa se la rimozione è attiva o se quella playlist è già usata da un'altra.
+- Se il backend blocca una rimozione massiccia (più del 30% dei brani), la scheda della playlist mostra l'avviso e il pulsante **Consenti rimozione**: autorizza la rimozione per 2 ore e avvia la sincronizzazione.
+- "Rimuovi" cancella anche il CSV della playlist, se non è usato da altre.
+
 ## Note sulla sicurezza
 
 - La pagina ha una Content-Security-Policy restrittiva: carica solo i propri file e contatta solo `api.github.com`.
@@ -58,6 +64,18 @@ Premi **Disconnetti** sui dispositivi condivisi.
 - Se l'elenco non si carica e compare l'errore "Sessione YouTube Music non autenticata", gli header nel secret `YTMUSIC_HEADERS_JSON` della repo dati sono scaduti: rigenerali con `scripts/setup_ytmusic.py` e incolla il contenuto di `browser.json` nel secret.
 - Se ricarichi un CSV con lo stesso nome di una playlist già configurata, viene aggiornata la stessa playlist YouTube Music e non ne viene creata una nuova.
 - Con l'opzione **Rimuovi i brani tolti dal CSV** attiva, collegando una playlist YouTube già esistente vengono rimossi tutti i suoi brani che non sono nel CSV. La web app chiede conferma prima di procedere.
+
+## Test
+
+Test del browser con dati simulati (nessuna chiamata reale a GitHub):
+
+```bash
+npm install
+npx playwright install chromium
+npm test
+```
+
+Girano anche su GitHub Actions a ogni push (`.github/workflows/test.yml`).
 
 ## Crediti
 

@@ -1,0 +1,11 @@
+{
+  "name": "sync-my-playlist-webapp",
+  "private": true,
+  "description": "Test del browser per la web app Sync My Playlist (nessuna dipendenza a runtime).",
+  "scripts": {
+    "test": "node tests/run.cjs"
+  },
+  "devDependencies": {
+    "playwright": "1.63.0"
+  }
+}

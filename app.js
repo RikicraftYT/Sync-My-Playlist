@@ -19,7 +19,11 @@ document.addEventListener('DOMContentLoaded', () => {
   const YT_VIDEO_ID_RE = /^[A-Za-z0-9_-]{11}$/;
   const YT_PLAYLIST_ID_RE = /^[A-Za-z0-9_-]{12,}$/;
   const COVER_HOST_SUFFIXES = ['.googleusercontent.com', '.ytimg.com', '.ggpht.com'];
-  const YT_LIST_MAX_AGE_MS = 12 * 60 * 60 * 1000;
+  // Ogni sincronizzazione (anche quella giornaliera) aggiorna l'elenco: l'aggiornamento
+  // automatico dalla pagina serve solo se l'elenco manca o è più vecchio di un giorno e mezzo.
+  const YT_LIST_MAX_AGE_MS = 36 * 60 * 60 * 1000;
+  const YT_REFRESH_RUN_TITLE = 'Aggiorna elenco YouTube Music';
+  const MASS_REMOVAL_WINDOW_MS = 2 * 60 * 60 * 1000;
   const YT_AUTO_REFRESH_THROTTLE_MS = 10 * 60 * 1000;
 
   const defaultConfig = () => ({ version: 1, match_threshold: 85, playlists: [] });
@@ -87,6 +91,7 @@ document.addEventListener('DOMContentLoaded', () => {
     reviewFile: { data: defaultReview(), sha: null },
     ytPlaylists: [],
     ytListMeta: { updated_at: null, error: null },
+    statusErrors: [],
   };
 
   // Cambia a ogni logout: le operazioni asincrone ancora in corso lo confrontano
@@ -433,6 +438,17 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
+  /** Elimina un file dalla repo dati (nessun errore se non esiste già più). */
+  async function deleteRepoFile(repoPath, message) {
+    const meta = await getFileMeta(repoPath);
+    if (!meta) return;
+    await ghRequest(`/contents/${encodeRepoPath(repoPath)}`, {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message, sha: meta.sha, branch: state.branch }),
+    });
+  }
+
   function isWriteConflict(err) {
     return err && (err.status === 409 || err.status === 422);
   }
@@ -544,7 +560,11 @@ document.addEventListener('DOMContentLoaded', () => {
       while (!run && Date.now() < appearDeadline) {
         await sleep(POLL_INTERVAL_MS);
         if (!alive()) return;
-        const fresh = (await listDispatchRuns()).filter((r) => !knownIds.has(r.id));
+        const fresh = (await listDispatchRuns()).filter(
+          (r) =>
+            !knownIds.has(r.id) &&
+            (!r.display_title || r.display_title === YT_REFRESH_RUN_TITLE || r.display_title === 'Sync My Playlist')
+        );
         if (fresh.length > 0) {
           run = fresh.reduce((a, b) => (new Date(a.created_at) <= new Date(b.created_at) ? a : b));
         }
@@ -670,7 +690,7 @@ document.addEventListener('DOMContentLoaded', () => {
       const RUN_STATUS = { queued: 'in coda', in_progress: 'in corso', completed: 'completato', waiting: 'in attesa', requested: 'richiesto', pending: 'in attesa' };
       const RUN_CONCLUSION = { success: 'riuscito', failure: 'fallito', cancelled: 'annullato', skipped: 'saltato', timed_out: 'scaduto', action_required: 'azione richiesta', neutral: 'neutro', startup_failure: 'avvio fallito' };
       const parts = buildRichText([
-        'Ultimo workflow GitHub: ',
+        'Ultima sincronizzazione su GitHub: ',
         { strong: RUN_STATUS[latestRun.status] || latestRun.status },
         latestRun.conclusion ? ` (${RUN_CONCLUSION[latestRun.conclusion] || latestRun.conclusion})` : '',
       ]);
@@ -882,6 +902,20 @@ document.addEventListener('DOMContentLoaded', () => {
         linkSelect.addEventListener('change', async () => {
           const newId = linkSelect.value;
           if (!newId) return;
+          const chosenTitle = (findYtPlaylist(newId) || {}).title || newId;
+          const usedBy = configuredPlaylists().find((p) => p.id !== pl.id && p.ytmusic_id === newId);
+          let question = `Collegare "${label}" alla playlist YouTube Music "${chosenTitle}"?`;
+          if (usedBy) {
+            question += `\n\nAttenzione: "${chosenTitle}" è già collegata a "${usedBy.name || usedBy.id}". Le due sincronizzazioni si sovrascriveranno a vicenda.`;
+          }
+          if (pl.sync_deletions) {
+            question +=
+              '\n\nLa rimozione è attiva: alla prossima sincronizzazione tutti i brani di quella playlist che non sono nel CSV verranno RIMOSSI da YouTube Music.';
+          }
+          if (!window.confirm(question)) {
+            linkSelect.value = ytMatch ? ytMatch.id : '';
+            return;
+          }
           linkSelect.disabled = true;
           try {
             await updateJsonFile(
@@ -975,14 +1009,24 @@ document.addEventListener('DOMContentLoaded', () => {
         if (!ok) return;
         removeBtn.disabled = true;
         try {
+          let csvStillUsed = false;
           await updateJsonFile(
             'data/config.json',
             defaultConfig,
             (data) => {
               data.playlists = (data.playlists || []).filter((item) => item.id !== pl.id);
+              csvStillUsed = data.playlists.some((item) => item.csv_file === pl.csv_file);
             },
             `Rimuove playlist ${pl.id} da config.json`
           );
+          // Cancella anche il CSV, se nessun'altra playlist lo usa.
+          if (pl.csv_file && !csvStillUsed && /^[A-Za-z0-9_-][A-Za-z0-9._-]*\.csv$/.test(pl.csv_file)) {
+            try {
+              await deleteRepoFile(`data/csv/${pl.csv_file}`, `Elimina CSV della playlist rimossa ${pl.id}`);
+            } catch (err) {
+              console.warn('CSV non eliminato:', err);
+            }
+          }
           showToast(['Playlist ', { strong: label }, ' rimossa dalla configurazione.']);
           await loadAllData();
         } catch (err) {
@@ -991,7 +1035,54 @@ document.addEventListener('DOMContentLoaded', () => {
         }
       });
 
+      // Rimozione bloccata dal backend: pulsante per autorizzarla esplicitamente.
+      const blockedMsg = state.statusErrors.find((e) => e.startsWith(`[${pl.id}] Rimozione bloccata`));
+      let allowBtn = null;
+      if (blockedMsg && enabled) {
+        allowBtn = document.createElement('button');
+        allowBtn.type = 'button';
+        allowBtn.className = 'btn-danger btn-sm';
+        allowBtn.textContent = 'Consenti rimozione';
+        allowBtn.setAttribute('aria-label', `Consenti la rimozione bloccata per ${label}`);
+        allowBtn.addEventListener('click', async () => {
+          const ok = window.confirm(
+            `${blockedMsg.replace(/^\[[^\]]*\]\s*/, '')}\n\n` +
+              `Confermi di voler rimuovere davvero questi brani da "${label}" su YouTube Music? ` +
+              "L'operazione non si può annullare. L'autorizzazione vale 2 ore e parte subito una sincronizzazione."
+          );
+          if (!ok) return;
+          allowBtn.disabled = true;
+          try {
+            const until = new Date(Date.now() + MASS_REMOVAL_WINDOW_MS).toISOString();
+            await updateJsonFile(
+              'data/config.json',
+              defaultConfig,
+              (data) => {
+                const target = (data.playlists || []).find((item) => item.id === pl.id);
+                if (!target) return false;
+                target.allow_mass_removal_until = until;
+                return true;
+              },
+              `Autorizza rimozione massiccia per ${pl.id}`
+            );
+            await triggerSyncWorkflow(pl.id);
+            showToast(['Rimozione autorizzata e sincronizzazione avviata per ', { strong: label }, '.'], {
+              link: { href: actionsUrl(), label: 'Vedi avanzamento' },
+            });
+            await loadAllData();
+          } catch (err) {
+            showError('Errore autorizzazione rimozione', err);
+            allowBtn.disabled = false;
+          }
+        });
+        const warn = document.createElement('p');
+        warn.className = 'item-warning';
+        warn.textContent = blockedMsg.replace(/^\[[^\]]*\]\s*/, '');
+        info.appendChild(warn);
+      }
+
       actions.append(syncBtn, toggleBtn, removeBtn);
+      if (allowBtn) actions.prepend(allowBtn);
       const head = document.createElement('div');
       head.className = 'item-head';
       head.append(avatar, info);
@@ -1231,7 +1322,7 @@ document.addEventListener('DOMContentLoaded', () => {
       readJsonFile('data/config.json', defaultConfig()),
       readJsonFile('data/review_queue.json', defaultReview()),
       readJsonFile('data/yt_playlists.json', defaultYtPlaylists()),
-      ghRequest(`/actions/workflows/${WORKFLOW_FILE}/runs?per_page=1`).catch(() => ({
+      ghRequest(`/actions/workflows/${WORKFLOW_FILE}/runs?per_page=10`).catch(() => ({
         workflow_runs: [],
       })),
     ]);
@@ -1241,7 +1332,12 @@ document.addEventListener('DOMContentLoaded', () => {
     state.reviewFile = reviewFile;
     applyYtFile(ytFile);
 
-    const latestRun = (runsRes && runsRes.workflow_runs && runsRes.workflow_runs[0]) || null;
+    // Gli aggiornamenti dell'elenco playlist non sono sincronizzazioni: non li mostriamo come tali.
+    const runs = (runsRes && runsRes.workflow_runs) || [];
+    const latestRun = runs.find((r) => r.display_title !== YT_REFRESH_RUN_TITLE) || null;
+    state.statusErrors = Array.isArray(statusFile.data && statusFile.data.errors)
+      ? statusFile.data.errors.map(String)
+      : [];
     renderStatus(statusFile.data, latestRun);
     renderYtPlaylistSelect();
     renderConfiguredPlaylists();
