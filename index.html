@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="description" content="Web app personale per sincronizzare playlist Spotify (CSV Exportify) con YouTube Music tramite GitHub Actions.">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src https://api.github.com; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' https://*.googleusercontent.com https://*.ytimg.com https://*.ggpht.com; font-src 'self'; connect-src https://api.github.com; base-uri 'none'; form-action 'none'">
   <meta name="referrer" content="no-referrer">
   <meta name="color-scheme" content="dark light">
   <meta name="theme-color" content="#0a0c11" media="(prefers-color-scheme: dark)">
@@ -116,15 +116,16 @@
               <strong id="stat-last-run" class="stat-value">—</strong>
             </div>
             <div class="stat-box">
-              <span class="stat-label">Playlist</span>
+              <span class="stat-label">Playlist configurate</span>
               <strong id="stat-playlists" class="stat-value">0</strong>
+              <span id="stat-playlists-sub" class="stat-sub"></span>
             </div>
             <div class="stat-box stat-added">
-              <span class="stat-label">Aggiunti</span>
+              <span class="stat-label">Aggiunti · ultima sync</span>
               <strong id="stat-added" class="stat-value">0</strong>
             </div>
             <div class="stat-box stat-removed">
-              <span class="stat-label">Rimossi</span>
+              <span class="stat-label">Rimossi · ultima sync</span>
               <strong id="stat-removed" class="stat-value">0</strong>
             </div>
             <div class="stat-box stat-review">
@@ -181,7 +182,7 @@
                     <div class="select-row">
                       <select id="yt-playlist-select">
                         <option value="__new__">+ Nuova playlist</option>
-                        <option value="__manual__">Inserisci ID esistente manualmente...</option>
+                        <option value="__manual__">Altro: incolla ID o link…</option>
                       </select>
                       <button type="button" id="yt-refresh-btn" class="btn btn-secondary btn-icon" title="Rilegge l'elenco delle playlist dal tuo account YouTube Music (avvia un workflow)" aria-label="Aggiorna elenco playlist YouTube Music">
                         <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v4h-4"/></svg>

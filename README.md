@@ -53,7 +53,9 @@ Premi **Disconnetti** sui dispositivi condivisi.
 
 ## Note d'uso
 
-- L'elenco delle playlist YouTube Music si aggiorna solo con il pulsante ⟳ accanto al menu di destinazione. Ogni aggiornamento avvia un workflow e consuma minuti di GitHub Actions.
+- L'elenco delle playlist YouTube Music (con le copertine) si aggiorna da solo a ogni sincronizzazione e, all'apertura della pagina, se è vuoto o più vecchio di 12 ore (al massimo una volta ogni 10 minuti). Il pulsante ⟳ lo aggiorna subito.
+- Ogni playlist configurata ha il menu **Collegata a** per sceglierne la destinazione dall'elenco di YouTube Music, senza scrivere ID a mano.
+- Se l'elenco non si carica e compare l'errore "Sessione YouTube Music non autenticata", gli header nel secret `YTMUSIC_HEADERS_JSON` della repo dati sono scaduti: rigenerali con `scripts/setup_ytmusic.py` e incolla il contenuto di `browser.json` nel secret.
 - Se ricarichi un CSV con lo stesso nome di una playlist già configurata, viene aggiornata la stessa playlist YouTube Music e non ne viene creata una nuova.
 - Con l'opzione **Rimuovi i brani tolti dal CSV** attiva, collegando una playlist YouTube già esistente vengono rimossi tutti i suoi brani che non sono nel CSV. La web app chiede conferma prima di procedere.
 

@@ -299,6 +299,14 @@ strong {
   line-height: 1.45;
 }
 
+.hint.hint-error {
+  display: block;
+  padding: 0.5rem 0.7rem;
+  border-radius: var(--radius-sm);
+  color: var(--error);
+  background: var(--error-soft);
+}
+
 .hint:empty {
   display: none;
 }
@@ -850,6 +858,16 @@ button:disabled {
   overflow-wrap: anywhere;
 }
 
+.stat-sub {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--text-faint);
+}
+
+.stat-sub:empty {
+  display: none;
+}
+
 .stat-wide .stat-value {
   font-size: 1.2rem;
   letter-spacing: -0.01em;
@@ -997,6 +1015,48 @@ button:disabled {
   color: var(--text-muted);
 }
 
+.link-row {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+
+.link-row select {
+  flex: 1;
+  min-width: 0;
+  min-height: 2.2rem;
+  padding: 0.35rem 2rem 0.35rem 0.7rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.84rem;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  appearance: none;
+  background-color: var(--surface);
+  background-image:
+    linear-gradient(45deg, transparent 50%, var(--text-muted) 50%),
+    linear-gradient(135deg, var(--text-muted) 50%, transparent 50%);
+  background-position: calc(100% - 1rem) 52%, calc(100% - 0.7rem) 52%;
+  background-size: 0.3rem 0.3rem;
+  background-repeat: no-repeat;
+}
+
+.link-row select option {
+  background: var(--surface);
+  color: var(--text);
+}
+
+.link-row select:focus-visible {
+  border-color: var(--accent);
+  box-shadow: var(--ring);
+}
+
 .item-actions {
   display: flex;
   align-items: center;
@@ -1014,38 +1074,29 @@ button:disabled {
   opacity: 0.6;
 }
 
-/* Iniziale della playlist */
+/* Copertina della playlist (da YouTube Music) o iniziale su sfondo neutro */
 .pl-avatar {
+  position: relative;
   display: grid;
   place-items: center;
   flex: none;
-  width: 2.6rem;
-  height: 2.6rem;
-  border-radius: 11px;
+  width: 3.4rem;
+  height: 3.4rem;
+  border-radius: 10px;
+  overflow: hidden;
   font-weight: 800;
-  font-size: 1.05rem;
-  color: #fff;
-  background: linear-gradient(135deg, #3ee08f, #1c9c8a);
+  font-size: 1.2rem;
+  color: var(--text-muted);
+  background: var(--surface-3);
+  border: 1px solid var(--border);
 }
 
-.pl-avatar[data-hue='1'] {
-  background: linear-gradient(135deg, #ff5c7a, #c2306c);
-}
-
-.pl-avatar[data-hue='2'] {
-  background: linear-gradient(135deg, #7c8cff, #4b4fd1);
-}
-
-.pl-avatar[data-hue='3'] {
-  background: linear-gradient(135deg, #ffb547, #e0682b);
-}
-
-.pl-avatar[data-hue='4'] {
-  background: linear-gradient(135deg, #42c8f5, #2777d6);
-}
-
-.pl-avatar[data-hue='5'] {
-  background: linear-gradient(135deg, #c77dff, #8a3fd1);
+.pl-cover {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
 }
 
 .chips {
@@ -1066,10 +1117,20 @@ button:disabled {
 }
 
 .chip-key {
+  flex: none;
+  white-space: nowrap;
   padding: 0.12rem 0.45rem;
   font-weight: 700;
   color: var(--text-faint);
   border-right: 1px solid var(--border);
+}
+
+.chip-warn {
+  border-color: rgba(251, 191, 36, 0.4);
+}
+
+.chip-warn .chip-value {
+  color: var(--warn);
 }
 
 .chip-value {

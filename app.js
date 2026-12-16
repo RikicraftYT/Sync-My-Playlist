@@ -6,6 +6,7 @@ document.addEventListener('DOMContentLoaded', () => {
     owner: 'smp_gh_owner',
     repo: 'smp_gh_repo',
     branch: 'smp_gh_branch',
+    lastYtAutoRefresh: 'smp_yt_auto_refresh_ts',
   };
   // Chiave usata dalla vecchia versione per l'aggiornamento automatico: non serve più.
   localStorage.removeItem('smp_last_yt_refresh_ts');
@@ -16,7 +17,10 @@ document.addEventListener('DOMContentLoaded', () => {
   const RUN_APPEAR_TIMEOUT_MS = 90 * 1000;
   const RUN_COMPLETE_TIMEOUT_MS = 6 * 60 * 1000;
   const YT_VIDEO_ID_RE = /^[A-Za-z0-9_-]{11}$/;
-  const YT_PLAYLIST_ID_RE = /^[A-Za-z0-9_-]{10,}$/;
+  const YT_PLAYLIST_ID_RE = /^[A-Za-z0-9_-]{16,}$/;
+  const COVER_HOST_SUFFIXES = ['.googleusercontent.com', '.ytimg.com', '.ggpht.com'];
+  const YT_LIST_MAX_AGE_MS = 12 * 60 * 60 * 1000;
+  const YT_AUTO_REFRESH_THROTTLE_MS = 10 * 60 * 1000;
 
   const defaultConfig = () => ({ version: 1, match_threshold: 85, playlists: [] });
   const defaultMappings = () => ({ version: 1, tracks: {} });
@@ -41,6 +45,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const statusBadge = document.getElementById('status-badge');
   const statLastRun = document.getElementById('stat-last-run');
   const statPlaylists = document.getElementById('stat-playlists');
+  const statPlaylistsSub = document.getElementById('stat-playlists-sub');
   const statAdded = document.getElementById('stat-added');
   const statRemoved = document.getElementById('stat-removed');
   const statReview = document.getElementById('stat-review');
@@ -81,6 +86,7 @@ document.addEventListener('DOMContentLoaded', () => {
     configFile: { data: defaultConfig(), sha: null },
     reviewFile: { data: defaultReview(), sha: null },
     ytPlaylists: [],
+    ytListMeta: { updated_at: null, error: null },
   };
 
   // Cambia a ogni logout: le operazioni asincrone ancora in corso lo confrontano
@@ -156,11 +162,37 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
-  /** Tonalità stabile (0-5) per colorare l'iniziale di una playlist. */
-  function hueFor(text) {
-    let h = 0;
-    for (const ch of String(text)) h = (h * 31 + ch.codePointAt(0)) >>> 0;
-    return h % 6;
+  /** URL della copertina solo se https e su un dominio immagini di Google/YouTube. */
+  function safeCoverUrl(raw) {
+    const href = safeHttpsUrl(raw);
+    if (!href) return '';
+    const host = new URL(href).hostname;
+    return COVER_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix)) ? href : '';
+  }
+
+  function findYtPlaylist(id) {
+    return id ? state.ytPlaylists.find((p) => p && p.id === id) || null : null;
+  }
+
+  /** Copertina della playlist da YouTube Music, oppure l'iniziale su sfondo neutro. */
+  function makeCover(label, ytPlaylist) {
+    const wrap = document.createElement('span');
+    wrap.className = 'pl-avatar';
+    wrap.setAttribute('aria-hidden', 'true');
+    wrap.textContent = (String(label).trim()[0] || '?').toUpperCase();
+    const src = ytPlaylist ? safeCoverUrl(ytPlaylist.thumbnail) : '';
+    if (src) {
+      const img = document.createElement('img');
+      img.className = 'pl-cover';
+      img.alt = '';
+      img.loading = 'lazy';
+      img.decoding = 'async';
+      img.referrerPolicy = 'no-referrer';
+      img.src = src;
+      img.addEventListener('error', () => img.remove());
+      wrap.appendChild(img);
+    }
+    return wrap;
   }
 
   function makeChip(label, value) {
@@ -501,7 +533,8 @@ document.addEventListener('DOMContentLoaded', () => {
     const alive = () => token === sessionToken;
 
     try {
-      ytRefreshHint.textContent = 'Avvio del workflow di aggiornamento...';
+      ytRefreshHint.classList.remove('hint-error');
+      ytRefreshHint.textContent = 'Aggiornamento elenco playlist da YouTube Music...';
       const knownIds = new Set((await listDispatchRuns()).map((r) => r.id));
       await triggerSyncWorkflow('', true);
 
@@ -537,21 +570,65 @@ document.addEventListener('DOMContentLoaded', () => {
         return;
       }
       if (run.conclusion !== 'success') {
-        ytRefreshHint.textContent = `Aggiornamento non riuscito (${run.conclusion}). Controlla il log su GitHub Actions.`;
+        // Il workflow scrive comunque il motivo in yt_playlists.json: lo mostriamo.
+        const failedFile = await readJsonFile('data/yt_playlists.json', defaultYtPlaylists());
+        if (!alive()) return;
+        applyYtFile(failedFile);
+        if (!state.ytListMeta.error) {
+          ytRefreshHint.textContent = `Aggiornamento non riuscito (${run.conclusion}). Controlla il log su GitHub Actions.`;
+        }
         return;
       }
 
       const ytFile = await readJsonFile('data/yt_playlists.json', defaultYtPlaylists());
       if (!alive()) return;
-      state.ytPlaylists = (ytFile.data && ytFile.data.playlists) || [];
+      applyYtFile(ytFile);
       renderYtPlaylistSelect();
-      ytRefreshHint.textContent = 'Elenco YouTube Music aggiornato.';
+      renderConfiguredPlaylists();
+      if (!state.ytListMeta.error) {
+        ytRefreshHint.textContent = `Elenco YouTube Music aggiornato: ${state.ytPlaylists.length} playlist.`;
+      }
     } catch (err) {
       if (alive()) ytRefreshHint.textContent = `Errore aggiornamento elenco: ${err.message}`;
     } finally {
       ytRefreshRunning = false;
       ytRefreshBtn.disabled = false;
     }
+  }
+
+  function applyYtFile(ytFile) {
+    const data = (ytFile && ytFile.data) || {};
+    state.ytPlaylists = Array.isArray(data.playlists) ? data.playlists : [];
+    state.ytListMeta = { updated_at: data.updated_at || null, error: data.error || null };
+    renderYtListProblem();
+  }
+
+  /** Mostra sotto il menu il motivo per cui l'elenco YouTube Music non è disponibile. */
+  function renderYtListProblem() {
+    ytRefreshHint.classList.toggle('hint-error', Boolean(state.ytListMeta.error));
+    if (state.ytListMeta.error) {
+      ytRefreshHint.textContent = String(state.ytListMeta.error);
+    } else if (!ytRefreshRunning && state.ytPlaylists.length === 0 && state.ytListMeta.updated_at) {
+      ytRefreshHint.textContent = 'Nessuna playlist trovata nella libreria YouTube Music.';
+    } else if (!ytRefreshRunning) {
+      ytRefreshHint.textContent = '';
+    }
+  }
+
+  /**
+   * Aggiorna da solo l'elenco YouTube Music quando è vuoto o vecchio (più di 12 ore),
+   * al massimo una volta ogni 10 minuti. Se l'ultimo tentativo ha restituito un errore
+   * (es. sessione YouTube scaduta) non riprova: servirebbe solo a consumare minuti.
+   */
+  function maybeAutoRefreshYtPlaylists() {
+    if (ytRefreshRunning || state.ytListMeta.error) return;
+    const updated = Date.parse(state.ytListMeta.updated_at || '');
+    const stale = !Number.isFinite(updated) || Date.now() - updated > YT_LIST_MAX_AGE_MS;
+    if (!stale && state.ytPlaylists.length > 0) return;
+    const last = Number(localStorage.getItem(STORAGE_KEYS.lastYtAutoRefresh) || 0);
+    if (Date.now() - last < YT_AUTO_REFRESH_THROTTLE_MS) return;
+    localStorage.setItem(STORAGE_KEYS.lastYtAutoRefresh, String(Date.now()));
+    refreshYtPlaylists();
   }
 
   // ---------------------------------------------------------------------------
@@ -563,7 +640,11 @@ document.addEventListener('DOMContentLoaded', () => {
     const summary = s.summary || {};
 
     statLastRun.textContent = formatDateIso(s.last_run);
-    statPlaylists.textContent = String(summary.playlists_synced ?? 0);
+    const configured = configuredPlaylists();
+    statPlaylists.textContent = String(configured.length);
+    const activeCount = configured.filter((p) => p.enabled !== false).length;
+    statPlaylistsSub.textContent =
+      configured.length === 0 ? '' : activeCount === configured.length ? 'tutte attive' : `${activeCount} attive`;
     statAdded.textContent = String(summary.tracks_added ?? 0);
     statRemoved.textContent = String(summary.tracks_removed ?? 0);
     const items = state.reviewFile.data && state.reviewFile.data.items;
@@ -708,7 +789,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const manualOpt = document.createElement('option');
     manualOpt.value = '__manual__';
-    manualOpt.textContent = 'Inserisci ID esistente manualmente...';
+    manualOpt.textContent = 'Altro: incolla ID o link…';
     options.push(manualOpt);
 
     ytPlaylistSelect.replaceChildren(...options);
@@ -739,11 +820,8 @@ document.addEventListener('DOMContentLoaded', () => {
       const top = document.createElement('div');
       top.className = 'item-top';
 
-      const avatar = document.createElement('span');
-      avatar.className = 'pl-avatar';
-      avatar.setAttribute('aria-hidden', 'true');
-      avatar.textContent = (label.trim()[0] || '?').toUpperCase();
-      avatar.dataset.hue = String(hueFor(label));
+      const ytMatch = findYtPlaylist(pl.ytmusic_id);
+      const avatar = makeCover(label, ytMatch);
 
       const info = document.createElement('div');
       info.className = 'item-info';
@@ -759,14 +837,79 @@ document.addEventListener('DOMContentLoaded', () => {
 
       const meta = document.createElement('div');
       meta.className = 'chips';
-      const ytLabel = pl.ytmusic_id ? pl.ytmusic_id : 'nuova, in creazione';
-      meta.append(
-        makeChip('CSV', pl.csv_file || '—'),
-        makeChip('YT', ytLabel),
-        makeChip('Rimozioni', pl.sync_deletions ? 'sì' : 'no')
-      );
+      const listLoaded = state.ytPlaylists.length > 0;
+      let ytChip;
+      if (!pl.ytmusic_id) {
+        ytChip = makeChip('YT Music', 'nuova, in creazione');
+      } else if (ytMatch) {
+        ytChip = makeChip('YT Music', ytMatch.title || pl.ytmusic_id);
+        if (ytMatch.count) meta.append(makeChip('Brani', String(ytMatch.count)));
+      } else if (listLoaded) {
+        ytChip = makeChip('YT Music', 'non trovata nella libreria');
+        ytChip.classList.add('chip-warn');
+      } else {
+        ytChip = makeChip('YT Music', pl.ytmusic_id);
+      }
+      meta.prepend(ytChip);
+      meta.append(makeChip('Rimozioni', pl.sync_deletions ? 'sì' : 'no'));
 
       info.append(title, meta);
+
+      // Collegamento alla playlist YouTube Music scelta dall'elenco (niente ID a mano).
+      let linkRow = null;
+      if (listLoaded) {
+        linkRow = document.createElement('label');
+        linkRow.className = 'link-row';
+        const linkLabel = document.createElement('span');
+        linkLabel.textContent = 'Collegata a';
+        const linkSelect = document.createElement('select');
+        linkSelect.setAttribute('aria-label', `Playlist YouTube Music collegata a ${label}`);
+        if (!ytMatch) {
+          const placeholder = document.createElement('option');
+          placeholder.value = '';
+          placeholder.textContent = pl.ytmusic_id ? '— scegli la playlist giusta —' : '— nuova (creata alla sincronizzazione) —';
+          linkSelect.appendChild(placeholder);
+        }
+        state.ytPlaylists
+          .filter((y) => y && y.id && y.id !== 'LM')
+          .forEach((y) => {
+            const opt = document.createElement('option');
+            opt.value = y.id;
+            opt.textContent = y.title || y.id;
+            linkSelect.appendChild(opt);
+          });
+        linkSelect.value = ytMatch ? ytMatch.id : '';
+        linkSelect.addEventListener('change', async () => {
+          const newId = linkSelect.value;
+          if (!newId) return;
+          linkSelect.disabled = true;
+          try {
+            await updateJsonFile(
+              'data/config.json',
+              defaultConfig,
+              (data) => {
+                const target = (data.playlists || []).find((item) => item.id === pl.id);
+                if (!target || target.ytmusic_id === newId) return false;
+                target.ytmusic_id = newId;
+                return true;
+              },
+              `Collega playlist ${pl.id} a YouTube Music ${newId}`
+            );
+            const chosen = findYtPlaylist(newId);
+            showToast([
+              { strong: label },
+              ' ora è collegata a ',
+              { strong: chosen ? chosen.title : newId },
+              '.',
+            ]);
+            await loadAllData();
+          } catch (err) {
+            showError('Errore collegamento playlist', err);
+            linkSelect.disabled = false;
+          }
+        });
+        linkRow.append(linkLabel, linkSelect);
+      }
 
       const actions = document.createElement('div');
       actions.className = 'item-actions';
@@ -852,8 +995,10 @@ document.addEventListener('DOMContentLoaded', () => {
       const head = document.createElement('div');
       head.className = 'item-head';
       head.append(avatar, info);
-      top.append(head, actions);
+      top.append(head);
       card.appendChild(top);
+      if (linkRow) card.appendChild(linkRow);
+      card.appendChild(actions);
       configuredPlaylistsEl.appendChild(card);
     });
   }
@@ -1094,7 +1239,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     state.configFile = configFile;
     state.reviewFile = reviewFile;
-    state.ytPlaylists = (ytFile.data && ytFile.data.playlists) || [];
+    applyYtFile(ytFile);
 
     const latestRun = (runsRes && runsRes.workflow_runs && runsRes.workflow_runs[0]) || null;
     renderStatus(statusFile.data, latestRun);
@@ -1164,6 +1309,7 @@ document.addEventListener('DOMContentLoaded', () => {
     state.configFile = { data: defaultConfig(), sha: null };
     state.reviewFile = { data: defaultReview(), sha: null };
     state.ytPlaylists = [];
+    state.ytListMeta = { updated_at: null, error: null };
     resetCsvSelection();
     playlistNameInput.value = '';
     playlistNameInput.readOnly = false;
@@ -1199,6 +1345,7 @@ document.addEventListener('DOMContentLoaded', () => {
   async function loadDashboardData() {
     try {
       await loadAllData();
+      maybeAutoRefreshYtPlaylists();
     } catch (err) {
       if (err.status === 401) {
         lockDashboard('Il token non è più valido o è scaduto: inseriscine uno nuovo.');
