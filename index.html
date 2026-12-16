@@ -4,84 +4,114 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="description" content="Web app personale per sincronizzare playlist Spotify (CSV Exportify) con YouTube Music tramite GitHub Actions.">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src https://api.github.com; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src https://api.github.com; base-uri 'none'; form-action 'none'">
   <meta name="referrer" content="no-referrer">
+  <meta name="color-scheme" content="dark light">
+  <meta name="theme-color" content="#0a0c11" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#f4f5f9" media="(prefers-color-scheme: light)">
   <title>Sync My Playlist</title>
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="preload" href="fonts/manrope-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
+  <div class="backdrop" aria-hidden="true"></div>
+
   <div class="app-shell">
-    <header class="app-header">
-      <div class="header-row">
-        <div class="brand">
-          <h1>Sync My Playlist</h1>
-          <span class="badge">Personale</span>
+    <header class="topbar">
+      <div class="brand">
+        <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
+          <rect width="32" height="32" rx="9" class="brand-mark-bg"/>
+          <path d="M12 22.5V9.5l11-2.5v13" fill="none" class="brand-mark-stroke" stroke-width="2.4" stroke-linejoin="round"/>
+          <circle cx="9.5" cy="22.5" r="3" class="brand-mark-fill"/>
+          <circle cx="20.5" cy="20" r="3" class="brand-mark-fill"/>
+        </svg>
+        <div class="brand-text">
+          <span class="brand-name">Sync My Playlist</span>
+          <span class="brand-tag">Personale</span>
         </div>
-        <button type="button" id="logout-btn" class="btn-secondary btn-sm" hidden>
-          Disconnetti
-        </button>
       </div>
-      <p class="subtitle">Sincronizza le tue playlist da CSV (Spotify / Exportify) a YouTube Music.</p>
+      <button type="button" id="logout-btn" class="btn btn-ghost btn-sm" hidden>
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 17l5-5-5-5M15 12H4"/></svg>
+        Disconnetti
+      </button>
     </header>
 
     <main class="main-content">
       <!-- Schermata accesso PAT -->
-      <section id="auth-section" class="card" aria-labelledby="auth-title">
-        <h2 id="auth-title" class="section-title">Accesso personale</h2>
-        <p class="helper-text">
-          Inserisci un Personal Access Token (PAT) <strong>fine-grained</strong> di GitHub limitato alla sola repo privata dei dati,
-          con permessi <em>Contents</em> e <em>Actions</em> in lettura e scrittura.
-          Resta salvato solo nel browser di questo dispositivo.
-        </p>
-
-        <form id="auth-form" class="stack-form">
-          <div class="field">
-            <label for="pat-input">GitHub Personal Access Token</label>
-            <input
-              type="password"
-              id="pat-input"
-              placeholder="github_pat_..."
-              autocomplete="off"
-              required
-            >
+      <section id="auth-section" class="auth" aria-labelledby="auth-title">
+        <div class="auth-hero">
+          <div class="flow" aria-hidden="true">
+            <span class="flow-node flow-src">CSV Spotify</span>
+            <span class="flow-line"></span>
+            <span class="flow-node flow-dst">YouTube Music</span>
           </div>
+          <h1 id="auth-title" class="auth-title">Le tue playlist, sempre allineate.</h1>
+          <p class="auth-lead">
+            Carica l'export di Exportify e lascia che GitHub Actions tenga YouTube Music
+            sincronizzato, senza live, remix o video non ufficiali.
+          </p>
+        </div>
 
-          <div class="two-cols">
+        <div class="card auth-card">
+          <h2 class="card-title">Accesso personale</h2>
+          <p class="helper-text">
+            Inserisci un Personal Access Token <strong>fine-grained</strong> di GitHub limitato alla sola repo privata dei dati,
+            con permessi <em>Contents</em> e <em>Actions</em> in lettura e scrittura.
+            Resta salvato solo nel browser di questo dispositivo.
+          </p>
+
+          <form id="auth-form" class="stack-form">
             <div class="field">
-              <label for="owner-input">Owner GitHub</label>
-              <input type="text" id="owner-input" value="RikicraftYT" required>
+              <label for="pat-input">GitHub Personal Access Token</label>
+              <input
+                type="password"
+                id="pat-input"
+                placeholder="github_pat_..."
+                autocomplete="off"
+                spellcheck="false"
+                required
+              >
             </div>
-            <div class="field">
-              <label for="repo-input">Repository dati privata</label>
-              <input type="text" id="repo-input" value="Sync-My-Playlist-Data" required>
+
+            <div class="two-cols">
+              <div class="field">
+                <label for="owner-input">Owner GitHub</label>
+                <input type="text" id="owner-input" value="RikicraftYT" spellcheck="false" required>
+              </div>
+              <div class="field">
+                <label for="repo-input">Repository dati privata</label>
+                <input type="text" id="repo-input" value="Sync-My-Playlist-Data" spellcheck="false" required>
+              </div>
             </div>
-          </div>
 
-          <p id="auth-error" class="error-message" role="alert" hidden></p>
+            <p id="auth-error" class="error-message" role="alert" hidden></p>
 
-          <div class="actions">
-            <button type="submit" id="auth-submit-btn" class="btn-primary">Verifica e accedi</button>
-          </div>
-        </form>
+            <button type="submit" id="auth-submit-btn" class="btn btn-primary btn-block">Verifica e accedi</button>
+          </form>
+        </div>
       </section>
 
       <!-- Dashboard principale -->
       <div id="dashboard" class="dashboard" hidden>
         <div id="toast-banner" class="toast" role="status" aria-live="polite" hidden>
+          <span class="toast-dot" aria-hidden="true"></span>
           <span id="toast-message" class="toast-message"></span>
           <button type="button" id="toast-close-btn" class="toast-close" aria-label="Chiudi messaggio">×</button>
         </div>
 
         <!-- Sezione 1: Stato sincronizzazione -->
-        <section class="card" aria-labelledby="status-title">
-          <div class="card-header">
-            <h2 id="status-title" class="section-title">Stato sincronizzazione</h2>
+        <section class="card status-card" aria-labelledby="status-title">
+          <div class="status-head">
+            <div>
+              <p class="eyebrow">Panoramica</p>
+              <h2 id="status-title" class="card-title">Stato sincronizzazione</h2>
+            </div>
             <span id="status-badge" class="status-pill status-idle">Inattivo</span>
           </div>
 
           <div class="stats-grid">
-            <div class="stat-box">
+            <div class="stat-box stat-wide">
               <span class="stat-label">Ultimo aggiornamento</span>
               <strong id="stat-last-run" class="stat-value">—</strong>
             </div>
@@ -89,112 +119,137 @@
               <span class="stat-label">Playlist</span>
               <strong id="stat-playlists" class="stat-value">0</strong>
             </div>
-            <div class="stat-box">
+            <div class="stat-box stat-added">
               <span class="stat-label">Aggiunti</span>
               <strong id="stat-added" class="stat-value">0</strong>
             </div>
-            <div class="stat-box">
+            <div class="stat-box stat-removed">
               <span class="stat-label">Rimossi</span>
               <strong id="stat-removed" class="stat-value">0</strong>
             </div>
-            <div class="stat-box">
+            <div class="stat-box stat-review">
               <span class="stat-label">Da confermare</span>
               <strong id="stat-review" class="stat-value">0</strong>
             </div>
           </div>
 
-          <p id="action-run-info" class="helper-text small-margin"></p>
           <div id="status-errors" class="error-box" hidden></div>
 
-          <div class="actions wrap-actions">
-            <button type="button" id="refresh-btn" class="btn-secondary">Aggiorna stato</button>
-            <button type="button" id="sync-all-btn" class="btn-primary">Sincronizza tutto ora</button>
-          </div>
-        </section>
-
-        <!-- Sezione 2: Carica CSV e Sincronizza -->
-        <section class="card" aria-labelledby="upload-title">
-          <h2 id="upload-title" class="section-title">Carica CSV e sincronizza</h2>
-          <p class="helper-text">
-            Esporta prima la tua playlist Spotify in CSV da
-            <a class="link-btn" href="https://exportify.net" target="_blank" rel="noopener">Exportify</a>.
-          </p>
-
-          <form id="upload-form" class="stack-form">
-            <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Seleziona o trascina un file CSV">
-              <input type="file" id="csv-file-input" accept=".csv,text/csv" hidden>
-              <p id="dropzone-label" class="dropzone-title">
-                Trascina qui il file CSV di Exportify oppure clicca per sceglierlo
-              </p>
-              <p id="csv-preview-info" class="dropzone-meta">Nessun file selezionato</p>
-            </div>
-
-            <div class="two-cols">
-              <div class="field">
-                <label for="yt-playlist-select">Playlist YouTube Music di destinazione</label>
-                <div class="select-row">
-                  <select id="yt-playlist-select">
-                    <option value="__new__">+ Crea nuova playlist su YouTube Music</option>
-                    <option value="__manual__">Inserisci ID esistente manualmente...</option>
-                  </select>
-                  <button type="button" id="yt-refresh-btn" class="btn-secondary btn-sm" title="Rilegge l'elenco delle playlist dal tuo account YouTube Music (avvia un workflow)">
-                    Aggiorna elenco
-                  </button>
-                </div>
-                <span id="yt-refresh-hint" class="dropzone-meta" aria-live="polite"></span>
-              </div>
-
-              <div class="field">
-                <label for="playlist-name-input">Nome playlist</label>
-                <input
-                  type="text"
-                  id="playlist-name-input"
-                  placeholder="Es. mix"
-                >
-                <span id="playlist-name-hint" class="dropzone-meta"></span>
-              </div>
-            </div>
-
-            <div id="manual-yt-id-wrapper" class="field" hidden>
-              <label for="yt-playlist-id-input">ID o link della playlist YouTube Music (lascia vuoto per crearla nuova)</label>
-              <input
-                type="text"
-                id="yt-playlist-id-input"
-                placeholder="Es. PLXEvcLpwEwl0"
-                autocomplete="off"
-              >
-            </div>
-
-            <div class="checks">
-              <label class="checkbox-row">
-                <input type="checkbox" id="sync-deletions-check" checked>
-                <span>Rimuovi da YouTube Music i brani tolti dal CSV</span>
-              </label>
-            </div>
-
-            <p id="upload-error" class="error-message" role="alert" hidden></p>
-
+          <div class="status-foot">
+            <p id="action-run-info" class="run-info"></p>
             <div class="actions">
-              <button type="submit" id="upload-submit-btn" class="btn-primary">
-                Carica CSV e avvia sincronizzazione
+              <button type="button" id="refresh-btn" class="btn btn-secondary">
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v4h-4"/></svg>
+                Aggiorna stato
+              </button>
+              <button type="button" id="sync-all-btn" class="btn btn-primary">
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7h11l-3-3M17 17H6l3 3"/></svg>
+                Sincronizza tutto ora
               </button>
             </div>
-          </form>
-        </section>
-
-        <!-- Sezione 3: Playlist configurate -->
-        <section class="card" aria-labelledby="playlists-title">
-          <h2 id="playlists-title" class="section-title">Playlist configurate</h2>
-          <div id="configured-playlists" class="list-stack">
-            <p class="empty-state">Nessuna playlist configurata.</p>
           </div>
         </section>
+
+        <div class="dash-grid">
+          <!-- Sezione 2: Carica CSV e Sincronizza -->
+          <section class="card upload-card" aria-labelledby="upload-title">
+            <p class="eyebrow">Nuova sincronizzazione</p>
+            <h2 id="upload-title" class="card-title">Carica CSV e sincronizza</h2>
+            <p class="helper-text">
+              Esporta prima la tua playlist Spotify in CSV da
+              <a class="link" href="https://exportify.net" target="_blank" rel="noopener noreferrer">Exportify</a>.
+            </p>
+
+            <form id="upload-form" class="steps">
+              <div class="step">
+                <div class="step-head"><span class="step-num">1</span><span class="step-title">File CSV</span></div>
+                <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Seleziona o trascina un file CSV">
+                  <input type="file" id="csv-file-input" accept=".csv,text/csv" hidden>
+                  <svg class="dropzone-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4M7 9l5-5 5 5M5 15v3a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-3"/></svg>
+                  <p id="dropzone-label" class="dropzone-title">
+                    Trascina qui il file CSV di Exportify oppure clicca per sceglierlo
+                  </p>
+                  <p id="csv-preview-info" class="dropzone-meta">Nessun file selezionato</p>
+                </div>
+              </div>
+
+              <div class="step">
+                <div class="step-head"><span class="step-num">2</span><span class="step-title">Destinazione</span></div>
+                <div class="two-cols">
+                  <div class="field">
+                    <label for="yt-playlist-select">Playlist YouTube Music</label>
+                    <div class="select-row">
+                      <select id="yt-playlist-select">
+                        <option value="__new__">+ Nuova playlist</option>
+                        <option value="__manual__">Inserisci ID esistente manualmente...</option>
+                      </select>
+                      <button type="button" id="yt-refresh-btn" class="btn btn-secondary btn-icon" title="Rilegge l'elenco delle playlist dal tuo account YouTube Music (avvia un workflow)" aria-label="Aggiorna elenco playlist YouTube Music">
+                        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v4h-4"/></svg>
+                      </button>
+                    </div>
+                    <span id="yt-refresh-hint" class="hint" aria-live="polite"></span>
+                  </div>
+
+                  <div class="field">
+                    <label for="playlist-name-input">Nome playlist</label>
+                    <input
+                      type="text"
+                      id="playlist-name-input"
+                      placeholder="Es. mix"
+                    >
+                    <span id="playlist-name-hint" class="hint"></span>
+                  </div>
+                </div>
+
+                <div id="manual-yt-id-wrapper" class="field" hidden>
+                  <label for="yt-playlist-id-input">ID o link della playlist YouTube Music (lascia vuoto per crearla nuova)</label>
+                  <input
+                    type="text"
+                    id="yt-playlist-id-input"
+                    placeholder="Es. PLXEvcLpwEwl0"
+                    autocomplete="off"
+                    spellcheck="false"
+                  >
+                </div>
+              </div>
+
+              <div class="step">
+                <div class="step-head"><span class="step-num">3</span><span class="step-title">Opzioni</span></div>
+                <label class="switch-row">
+                  <input type="checkbox" id="sync-deletions-check" class="switch" checked>
+                  <span>
+                    <span class="switch-label">Rimuovi i brani tolti dal CSV</span>
+                    <span class="hint">Mantiene la playlist YouTube Music identica al CSV.</span>
+                  </span>
+                </label>
+              </div>
+
+              <p id="upload-error" class="error-message" role="alert" hidden></p>
+
+              <button type="submit" id="upload-submit-btn" class="btn btn-primary btn-block btn-lg">
+                Carica CSV e avvia sincronizzazione
+              </button>
+            </form>
+          </section>
+
+          <!-- Sezione 3: Playlist configurate -->
+          <section class="card" aria-labelledby="playlists-title">
+            <p class="eyebrow">Libreria</p>
+            <h2 id="playlists-title" class="card-title">Playlist configurate</h2>
+            <div id="configured-playlists" class="list-stack">
+              <p class="empty-state">Nessuna playlist configurata.</p>
+            </div>
+          </section>
+        </div>
 
         <!-- Sezione 4: Brani da confermare -->
         <section class="card" aria-labelledby="review-title">
-          <div class="card-header">
-            <h2 id="review-title" class="section-title">Brani da confermare</h2>
-            <span id="review-count-badge" class="badge">0</span>
+          <div class="card-head">
+            <div>
+              <p class="eyebrow">Revisione</p>
+              <h2 id="review-title" class="card-title">Brani da confermare</h2>
+            </div>
+            <span id="review-count-badge" class="count-badge">0</span>
           </div>
           <div id="review-list" class="list-stack">
             <p class="empty-state">Nessun brano dubbio in attesa.</p>
@@ -204,7 +259,7 @@
     </main>
 
     <footer class="app-footer">
-      <p>Sync My Playlist — Automazione personale gratuita</p>
+      <p>Sync My Playlist · Automazione personale gratuita</p>
     </footer>
   </div>
 

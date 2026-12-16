@@ -53,6 +53,10 @@ Premi **Disconnetti** sui dispositivi condivisi.
 
 ## Note d'uso
 
-- L'elenco delle playlist YouTube Music si aggiorna solo premendo **Aggiorna elenco**. Ogni aggiornamento avvia un workflow e consuma minuti di GitHub Actions.
+- L'elenco delle playlist YouTube Music si aggiorna solo con il pulsante ⟳ accanto al menu di destinazione. Ogni aggiornamento avvia un workflow e consuma minuti di GitHub Actions.
 - Se ricarichi un CSV con lo stesso nome di una playlist già configurata, viene aggiornata la stessa playlist YouTube Music e non ne viene creata una nuova.
-- Con **Rimuovi da YouTube Music i brani tolti dal CSV** attivo, collegando una playlist YouTube già esistente vengono rimossi tutti i suoi brani che non sono nel CSV. La web app chiede conferma prima di procedere.
+- Con l'opzione **Rimuovi i brani tolti dal CSV** attiva, collegando una playlist YouTube già esistente vengono rimossi tutti i suoi brani che non sono nel CSV. La web app chiede conferma prima di procedere.
+
+## Crediti
+
+Font [Manrope](https://github.com/googlefonts/manrope), incluso in `fonts/` con licenza SIL Open Font License 1.1 (`fonts/OFL.txt`).

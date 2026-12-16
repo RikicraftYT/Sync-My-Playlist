@@ -156,6 +156,26 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
+  /** Tonalità stabile (0-5) per colorare l'iniziale di una playlist. */
+  function hueFor(text) {
+    let h = 0;
+    for (const ch of String(text)) h = (h * 31 + ch.codePointAt(0)) >>> 0;
+    return h % 6;
+  }
+
+  function makeChip(label, value) {
+    const chip = document.createElement('span');
+    chip.className = 'chip';
+    const k = document.createElement('span');
+    k.className = 'chip-key';
+    k.textContent = label;
+    const v = document.createElement('span');
+    v.className = 'chip-value';
+    v.textContent = value;
+    chip.append(k, v);
+    return chip;
+  }
+
   function actionsUrl() {
     return `https://github.com/${encodeURIComponent(state.owner)}/${encodeURIComponent(state.repo)}/actions`;
   }
@@ -553,6 +573,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (latestRun && latestRun.status !== 'completed') {
       statusBadge.classList.add('status-warn');
       statusBadge.textContent = 'In corso';
+      statusBadge.classList.add('is-running');
     } else if (s.state === 'ok') {
       statusBadge.classList.add('status-ok');
       statusBadge.textContent = 'OK';
@@ -565,10 +586,12 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     if (latestRun) {
+      const RUN_STATUS = { queued: 'in coda', in_progress: 'in corso', completed: 'completato', waiting: 'in attesa', requested: 'richiesto', pending: 'in attesa' };
+      const RUN_CONCLUSION = { success: 'riuscito', failure: 'fallito', cancelled: 'annullato', skipped: 'saltato', timed_out: 'scaduto', action_required: 'azione richiesta', neutral: 'neutro', startup_failure: 'avvio fallito' };
       const parts = buildRichText([
         'Ultimo workflow GitHub: ',
-        { strong: latestRun.status },
-        latestRun.conclusion ? ` (${latestRun.conclusion})` : '',
+        { strong: RUN_STATUS[latestRun.status] || latestRun.status },
+        latestRun.conclusion ? ` (${RUN_CONCLUSION[latestRun.conclusion] || latestRun.conclusion})` : '',
       ]);
       actionRunInfo.replaceChildren(...parts);
       const runUrl = safeHttpsUrl(latestRun.html_url, ['github.com']);
@@ -671,7 +694,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const newOpt = document.createElement('option');
     newOpt.value = '__new__';
-    newOpt.textContent = '+ Crea nuova playlist su YouTube Music';
+    newOpt.textContent = '+ Nuova playlist';
     options.push(newOpt);
 
     state.ytPlaylists
@@ -716,7 +739,14 @@ document.addEventListener('DOMContentLoaded', () => {
       const top = document.createElement('div');
       top.className = 'item-top';
 
+      const avatar = document.createElement('span');
+      avatar.className = 'pl-avatar';
+      avatar.setAttribute('aria-hidden', 'true');
+      avatar.textContent = (label.trim()[0] || '?').toUpperCase();
+      avatar.dataset.hue = String(hueFor(label));
+
       const info = document.createElement('div');
+      info.className = 'item-info';
       const title = document.createElement('div');
       title.className = 'item-title';
       title.textContent = label;
@@ -728,11 +758,13 @@ document.addEventListener('DOMContentLoaded', () => {
       }
 
       const meta = document.createElement('div');
-      meta.className = 'item-meta';
-      const ytLabel = pl.ytmusic_id ? pl.ytmusic_id : '(nuova, in creazione)';
-      meta.textContent = `CSV: ${pl.csv_file} → YT: ${ytLabel} · Rimozioni: ${
-        pl.sync_deletions ? 'Sì' : 'No'
-      }`;
+      meta.className = 'chips';
+      const ytLabel = pl.ytmusic_id ? pl.ytmusic_id : 'nuova, in creazione';
+      meta.append(
+        makeChip('CSV', pl.csv_file || '—'),
+        makeChip('YT', ytLabel),
+        makeChip('Rimozioni', pl.sync_deletions ? 'sì' : 'no')
+      );
 
       info.append(title, meta);
 
@@ -817,7 +849,10 @@ document.addEventListener('DOMContentLoaded', () => {
       });
 
       actions.append(syncBtn, toggleBtn, removeBtn);
-      top.append(info, actions);
+      const head = document.createElement('div');
+      head.className = 'item-head';
+      head.append(avatar, info);
+      top.append(head, actions);
       card.appendChild(top);
       configuredPlaylistsEl.appendChild(card);
     });
@@ -861,6 +896,7 @@ document.addEventListener('DOMContentLoaded', () => {
   function renderReviewQueue() {
     const items = (state.reviewFile.data && state.reviewFile.data.items) || [];
     reviewCountBadge.textContent = String(items.length);
+    reviewCountBadge.classList.toggle('is-zero', items.length === 0);
     reviewListEl.replaceChildren();
 
     if (items.length === 0) {
@@ -924,7 +960,15 @@ document.addEventListener('DOMContentLoaded', () => {
 
         const cTitle = document.createElement('div');
         cTitle.className = 'candidate-title';
-        cTitle.textContent = `${cand.title} (${cand.score}/100)`;
+        const scoreNum = Number(cand.score);
+        const score = document.createElement('span');
+        score.className = `score ${
+          scoreNum >= 80 ? 'score-high' : scoreNum >= 60 ? 'score-mid' : 'score-low'
+        }`;
+        score.textContent = Number.isFinite(scoreNum) ? String(Math.round(scoreNum)) : '?';
+        score.title = 'Punteggio di somiglianza (su 100)';
+        score.setAttribute('aria-label', `punteggio ${score.textContent} su 100`);
+        cTitle.append(score, document.createTextNode(String(cand.title ?? '')));
 
         const cMeta = document.createElement('div');
         cMeta.className = 'candidate-meta';
@@ -1070,6 +1114,7 @@ document.addEventListener('DOMContentLoaded', () => {
     dropzoneLabel.textContent = DROPZONE_DEFAULT_LABEL;
     csvPreviewInfo.textContent = 'Nessun file selezionato';
     csvPreviewInfo.classList.remove('meta-warning');
+    dropzone.classList.remove('has-file');
   }
 
   function handleSelectedCsv(file) {
@@ -1093,6 +1138,7 @@ document.addEventListener('DOMContentLoaded', () => {
         ? `${trackCount} brani rilevati nel CSV`
         : `${trackCount} righe rilevate · Attenzione: intestazioni diverse da quelle di Exportify (manca "Track Name"/"Track URI")`;
       csvPreviewInfo.classList.toggle('meta-warning', !looksLikeExportify);
+      dropzone.classList.add('has-file');
 
       if (!playlistNameInput.readOnly && nameAutoFilled) {
         playlistNameInput.value = csvBaseName();
