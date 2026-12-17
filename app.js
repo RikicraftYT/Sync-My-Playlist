@@ -24,6 +24,16 @@ document.addEventListener('DOMContentLoaded', () => {
   const YT_LIST_MAX_AGE_MS = 36 * 60 * 60 * 1000;
   const YT_REFRESH_RUN_TITLE = 'Aggiorna elenco YouTube Music';
   const MASS_REMOVAL_WINDOW_MS = 2 * 60 * 60 * 1000;
+  const YTMUSIC_SECRET_NAME = 'YTMUSIC_HEADERS_JSON';
+  // Valori che ytmusicapi aggiunge sempre (stessi di ytmusicapi.setup / scripts/setup_ytmusic.py).
+  const YTMUSIC_INIT_HEADERS = {
+    'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:88.0) Gecko/20100101 Firefox/88.0',
+    accept: '*/*',
+    'accept-encoding': 'gzip, deflate',
+    'content-type': 'application/json',
+    'content-encoding': 'gzip',
+    origin: 'https://music.youtube.com',
+  };
   const YT_AUTO_REFRESH_THROTTLE_MS = 10 * 60 * 1000;
 
   const defaultConfig = () => ({ version: 1, match_threshold: 85, playlists: [] });
@@ -74,6 +84,13 @@ document.addEventListener('DOMContentLoaded', () => {
   const uploadError = document.getElementById('upload-error');
   const uploadSubmitBtn = document.getElementById('upload-submit-btn');
 
+  const ytAuthDetails = document.getElementById('ytauth-details');
+  const ytAuthBadge = document.getElementById('ytauth-badge');
+  const ytAuthInput = document.getElementById('ytauth-input');
+  const ytAuthError = document.getElementById('ytauth-error');
+  const ytAuthInfo = document.getElementById('ytauth-info');
+  const ytAuthSaveBtn = document.getElementById('ytauth-save-btn');
+
   const configuredPlaylistsEl = document.getElementById('configured-playlists');
   const reviewCountBadge = document.getElementById('review-count-badge');
   const reviewListEl = document.getElementById('review-list');
@@ -92,6 +109,7 @@ document.addEventListener('DOMContentLoaded', () => {
     ytPlaylists: [],
     ytListMeta: { updated_at: null, error: null },
     statusErrors: [],
+    statusLastRun: null,
   };
 
   // Cambia a ogni logout: le operazioni asincrone ancora in corso lo confrontano
@@ -616,11 +634,201 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
+  // ---------------------------------------------------------------------------
+  // Accesso YouTube Music (secret YTMUSIC_HEADERS_JSON)
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Converte le intestazioni copiate dal browser nel formato di ytmusicapi (browser.json).
+   * Accetta il formato "Non elaborate" (nome: valore su una riga) e quello di Chrome
+   * con nome e valore su righe separate. Stessa logica di ytmusicapi.setup_browser.
+   */
+  function parseBrowserHeaders(raw) {
+    const lines = String(raw || '')
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    const headers = {};
+    const inlineCount = lines.filter((l) => /^[^:\s][^:]*:\s/.test(l)).length;
+
+    if (inlineCount >= Math.max(2, lines.length / 2)) {
+      // "nome: valore" su una riga (Chrome/Edge "Non elaborate", Firefox "Raw").
+      for (const line of lines) {
+        if (line.startsWith(':')) continue; // pseudo-intestazioni HTTP/2 (:authority, :path...)
+        const idx = line.indexOf(': ');
+        if (idx <= 0) continue; // riga di richiesta (es. "POST /youtubei/v1/browse HTTP/2")
+        headers[line.slice(0, idx).toLowerCase()] = line.slice(idx + 2);
+      }
+    } else {
+      // Chrome: nome e valore su righe alternate (il nome può finire con ":").
+      for (let i = 0; i + 1 < lines.length; i += 2) {
+        const name = lines[i].replace(/:$/, '');
+        if (name.startsWith(':')) continue;
+        headers[name.toLowerCase()] = lines[i + 1];
+      }
+    }
+
+    const missing = ['cookie', 'x-goog-authuser'].filter((k) => !headers[k]);
+    if (missing.length) {
+      throw new Error(
+        `mancano ${missing.join(' e ')}. Copia le intestazioni della richiesta "browse" (non della risposta) ` +
+          'e controlla di aver fatto l’accesso a YouTube Music.'
+      );
+    }
+    if (!/(?:^|;\s*)(?:__Secure-3PAPISID|SAPISID)=/.test(headers.cookie)) {
+      throw new Error('il cookie non contiene l’accesso a Google (SAPISID). Copia le intestazioni da music.youtube.com con l’accesso fatto.');
+    }
+
+    for (const key of Object.keys(headers)) {
+      if (key.startsWith('sec') || ['host', 'content-length', 'accept-encoding'].includes(key)) {
+        delete headers[key];
+      }
+    }
+    Object.assign(headers, YTMUSIC_INIT_HEADERS);
+    const sorted = {};
+    Object.keys(headers)
+      .sort()
+      .forEach((k) => {
+        sorted[k] = headers[k];
+      });
+    return sorted;
+  }
+
+  function base64ToBytes(b64) {
+    const bin = atob(b64);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+
+  function bytesToBase64(bytes) {
+    let bin = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) {
+      bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    }
+    return btoa(bin);
+  }
+
+  /** crypto_box_seal di libsodium (il formato richiesto da GitHub per i secret). */
+  function sealedBox(message, publicKey) {
+    const nacl = window.nacl;
+    const blake = window.blakejs;
+    if (!nacl || !nacl.box || !blake) throw new Error('librerie di cifratura non caricate');
+    const eph = nacl.box.keyPair();
+    const nonceInput = new Uint8Array(64);
+    nonceInput.set(eph.publicKey, 0);
+    nonceInput.set(publicKey, 32);
+    const nonce = blake.blake2b(nonceInput, null, 24);
+    const boxed = nacl.box(message, nonce, publicKey, eph.secretKey);
+    const out = new Uint8Array(32 + boxed.length);
+    out.set(eph.publicKey, 0);
+    out.set(boxed, 32);
+    eph.secretKey.fill(0);
+    return out;
+  }
+
+  async function saveYtMusicSecret(headersJson) {
+    let keyInfo;
+    try {
+      keyInfo = await ghRequest('/actions/secrets/public-key');
+    } catch (err) {
+      if (err.status === 403 || err.status === 404) {
+        err.message = 'il token non ha il permesso "Secrets" (lettura e scrittura) sulla repo dati';
+      }
+      throw err;
+    }
+    const encrypted = sealedBox(new TextEncoder().encode(headersJson), base64ToBytes(keyInfo.key));
+    try {
+      await ghRequest(`/actions/secrets/${YTMUSIC_SECRET_NAME}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ encrypted_value: bytesToBase64(encrypted), key_id: keyInfo.key_id }),
+      });
+    } catch (err) {
+      if (err.status === 403) err.message = 'il token non ha il permesso "Secrets" in scrittura sulla repo dati';
+      throw err;
+    }
+  }
+
+  const AUTH_ERROR_RE = /non autenticata|sessione youtube music/i;
+
+  function ytAuthExpired() {
+    if (state.ytListMeta.error) return AUTH_ERROR_RE.test(String(state.ytListMeta.error));
+    if (!state.statusErrors.some((m) => AUTH_ERROR_RE.test(m))) return false;
+    // L'errore viene dall'ultima sincronizzazione: se dopo di essa l'elenco playlist è stato
+    // letto con successo, l'accesso è già stato rinnovato.
+    const listOk = Date.parse(state.ytListMeta.updated_at || '');
+    const lastSync = Date.parse(state.statusLastRun || '');
+    return !(Number.isFinite(listOk) && Number.isFinite(lastSync) && listOk > lastSync);
+  }
+
+  function renderYtAuthStatus() {
+    ytAuthBadge.className = 'status-pill';
+    if (ytAuthExpired()) {
+      ytAuthBadge.classList.add('status-error');
+      ytAuthBadge.textContent = 'Scaduto';
+      ytAuthDetails.open = true;
+    } else if (state.ytListMeta.updated_at && state.ytPlaylists.length > 0) {
+      ytAuthBadge.classList.add('status-ok');
+      ytAuthBadge.textContent = 'Attivo';
+    } else {
+      ytAuthBadge.classList.add('status-idle');
+      ytAuthBadge.textContent = 'Da verificare';
+    }
+  }
+
+  async function handleYtAuthSave() {
+    ytAuthError.hidden = true;
+    let headers;
+    try {
+      headers = parseBrowserHeaders(ytAuthInput.value);
+    } catch (err) {
+      ytAuthError.textContent = `Intestazioni non valide: ${err.message}`;
+      ytAuthError.hidden = false;
+      return;
+    }
+    ytAuthSaveBtn.disabled = true;
+    ytAuthInfo.textContent = 'Cifratura e salvataggio del secret...';
+    try {
+      await saveYtMusicSecret(JSON.stringify(headers, null, 4));
+      ytAuthInput.value = '';
+      headers = null;
+      ytAuthInfo.textContent = 'Accesso salvato. Verifica con YouTube Music in corso (circa 30 secondi)...';
+      // Forza la verifica anche se l'ultimo tentativo era fallito per autenticazione.
+      state.ytListMeta.error = null;
+      await refreshYtPlaylists();
+      try {
+        await loadAllData(); // ridisegna anche lo stato (toglie l'errore di accesso ormai risolto)
+      } catch {
+        // I dati verranno ricaricati al prossimo "Aggiorna stato".
+      }
+      if (ytAuthExpired()) {
+        ytAuthInfo.textContent = '';
+        ytAuthError.textContent =
+          'YouTube Music non accetta ancora queste intestazioni. Rifai i passi da una finestra in incognito appena aperta.';
+        ytAuthError.hidden = false;
+      } else if (state.ytPlaylists.length > 0) {
+        ytAuthInfo.textContent = `Accesso verificato: trovate ${state.ytPlaylists.length} playlist. Ora puoi sincronizzare.`;
+        showToast('Accesso a YouTube Music aggiornato e verificato.');
+      } else {
+        ytAuthInfo.textContent = 'Accesso salvato. Il risultato della verifica comparirà qui sotto al prossimo aggiornamento.';
+      }
+      renderYtAuthStatus();
+    } catch (err) {
+      ytAuthInfo.textContent = '';
+      ytAuthError.textContent = `Salvataggio non riuscito: ${err.message}`;
+      ytAuthError.hidden = false;
+    } finally {
+      ytAuthSaveBtn.disabled = false;
+    }
+  }
+
   function applyYtFile(ytFile) {
     const data = (ytFile && ytFile.data) || {};
     state.ytPlaylists = Array.isArray(data.playlists) ? data.playlists : [];
     state.ytListMeta = { updated_at: data.updated_at || null, error: data.error || null };
     renderYtListProblem();
+    renderYtAuthStatus();
   }
 
   /** Mostra sotto il menu il motivo per cui l'elenco YouTube Music non è disponibile. */
@@ -701,7 +909,10 @@ document.addEventListener('DOMContentLoaded', () => {
       actionRunInfo.textContent = 'Nessuna esecuzione GitHub Actions registrata.';
     }
 
-    const errors = Array.isArray(s.errors) ? s.errors : [];
+    // Un errore di accesso già risolto (accesso rinnovato dopo l'ultima sincronizzazione) non si mostra più.
+    const errors = (Array.isArray(s.errors) ? s.errors : []).filter(
+      (e) => !(AUTH_ERROR_RE.test(String(e)) && !ytAuthExpired())
+    );
     statusErrors.replaceChildren(
       ...errors.map((msg) => {
         const p = document.createElement('p');
@@ -1335,10 +1546,12 @@ document.addEventListener('DOMContentLoaded', () => {
     // Gli aggiornamenti dell'elenco playlist non sono sincronizzazioni: non li mostriamo come tali.
     const runs = (runsRes && runsRes.workflow_runs) || [];
     const latestRun = runs.find((r) => r.display_title !== YT_REFRESH_RUN_TITLE) || null;
+    state.statusLastRun = (statusFile.data && statusFile.data.last_run) || null;
     state.statusErrors = Array.isArray(statusFile.data && statusFile.data.errors)
       ? statusFile.data.errors.map(String)
       : [];
     renderStatus(statusFile.data, latestRun);
+    renderYtAuthStatus();
     renderYtPlaylistSelect();
     renderConfiguredPlaylists();
     renderReviewQueue();
@@ -1412,6 +1625,10 @@ document.addEventListener('DOMContentLoaded', () => {
     nameAutoFilled = true;
     ytPlaylistIdInput.value = '';
     ytRefreshHint.textContent = '';
+    ytAuthInput.value = '';
+    ytAuthInfo.textContent = '';
+    ytAuthError.hidden = true;
+    ytAuthDetails.open = false;
     uploadError.hidden = true;
     renderStatus(defaultStatus(), null);
     renderYtPlaylistSelect();
@@ -1532,6 +1749,7 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   ytRefreshBtn.addEventListener('click', refreshYtPlaylists);
+  ytAuthSaveBtn.addEventListener('click', handleYtAuthSave);
   ytPlaylistSelect.addEventListener('change', syncDestinationFields);
   ytPlaylistIdInput.addEventListener('input', updateNameHint);
   playlistNameInput.addEventListener('input', () => {

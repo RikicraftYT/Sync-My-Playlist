@@ -59,6 +59,7 @@
             Inserisci un Personal Access Token <strong>fine-grained</strong> di GitHub limitato alla sola repo privata dei dati,
             con permessi <em>Contents</em> e <em>Actions</em> in lettura e scrittura.
             Resta salvato solo nel browser di questo dispositivo.
+            Per rinnovare l'accesso a YouTube Music dalla pagina serve anche il permesso <em>Secrets</em> in lettura e scrittura.
           </p>
 
           <form id="auth-form" class="stack-form">
@@ -149,6 +150,52 @@
               </button>
             </div>
           </div>
+        </section>
+
+        <!-- Accesso YouTube Music: aggiorna il secret YTMUSIC_HEADERS_JSON dal browser -->
+        <section class="card ytauth-card" aria-labelledby="ytauth-title">
+          <details id="ytauth-details">
+            <summary class="ytauth-summary">
+              <div>
+                <p class="eyebrow">Collegamento</p>
+                <h2 id="ytauth-title" class="card-title">Accesso YouTube Music</h2>
+              </div>
+              <span id="ytauth-badge" class="status-pill status-idle">Da verificare</span>
+            </summary>
+
+            <div class="ytauth-body">
+              <p class="helper-text">
+                Quando l'accesso scade, incolla qui le intestazioni di una richiesta di YouTube Music:
+                vengono cifrate nel browser e salvate nel secret della repo dati. Non restano su questo dispositivo.
+              </p>
+              <ol class="howto">
+                <li>Apri una <strong>finestra in incognito</strong> (Ctrl+Shift+N) e accedi a <a class="link" href="https://music.youtube.com" target="_blank" rel="noopener noreferrer">music.youtube.com</a>.</li>
+                <li>Premi <strong>F12</strong> → scheda <strong>Rete</strong>, scrivi <code>browse</code> nel filtro e clicca <strong>Libreria</strong>.</li>
+                <li>Clicca la richiesta <code>browse</code> → <strong>Intestazioni richiesta</strong> → attiva <strong>Non elaborate</strong>, seleziona tutto e copia.</li>
+                <li>Incolla qui sotto e premi <strong>Salva accesso e verifica</strong>.</li>
+                <li>Chiudi la finestra in incognito <strong>senza fare "Esci"</strong>: così l'accesso dura molto di più.</li>
+              </ol>
+
+              <div class="field">
+                <label for="ytauth-input">Intestazioni della richiesta <code>browse</code></label>
+                <textarea
+                  id="ytauth-input"
+                  rows="6"
+                  spellcheck="false"
+                  autocomplete="off"
+                  autocapitalize="off"
+                  placeholder="accept: */*&#10;authorization: SAPISIDHASH ...&#10;cookie: ...&#10;x-goog-authuser: 0&#10;..."
+                ></textarea>
+              </div>
+
+              <p id="ytauth-error" class="error-message" role="alert" hidden></p>
+              <p id="ytauth-info" class="hint" aria-live="polite"></p>
+
+              <div class="actions">
+                <button type="button" id="ytauth-save-btn" class="btn btn-primary">Salva accesso e verifica</button>
+              </div>
+            </div>
+          </details>
         </section>
 
         <div class="dash-grid">
@@ -264,6 +311,8 @@
     </footer>
   </div>
 
+  <script src="vendor/tweetnacl/nacl-fast.min.js"></script>
+  <script src="vendor/blakejs/blake2b.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
