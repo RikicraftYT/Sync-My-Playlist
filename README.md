@@ -41,7 +41,8 @@ Usa un **fine-grained personal access token** limitato alla sola repo dati, con:
 
 - *Contents*: lettura e scrittura;
 - *Actions*: lettura e scrittura;
-- *Metadata*: sola lettura (obbligatorio).
+- *Metadata*: sola lettura (obbligatorio);
+- *Secrets*: lettura e scrittura (solo per rinnovare l'accesso a YouTube Music dalla pagina).
 
 Il token resta salvato solo nel `localStorage` del browser che usi. Al login la web app verifica che il token possa scrivere nella repo e vedere il workflow.
 Premi **Disconnetti** sui dispositivi condivisi.
@@ -61,7 +62,7 @@ Premi **Disconnetti** sui dispositivi condivisi.
 
 - L'elenco delle playlist YouTube Music (con le copertine) si aggiorna da solo a ogni sincronizzazione e, all'apertura della pagina, se è vuoto o più vecchio di 12 ore (al massimo una volta ogni 10 minuti). Il pulsante ⟳ lo aggiorna subito.
 - Ogni playlist configurata ha il menu **Collegata a** per sceglierne la destinazione dall'elenco di YouTube Music, senza scrivere ID a mano.
-- Se l'elenco non si carica e compare l'errore "Sessione YouTube Music non autenticata", gli header nel secret `YTMUSIC_HEADERS_JSON` della repo dati sono scaduti: rigenerali con `scripts/setup_ytmusic.py` e incolla il contenuto di `browser.json` nel secret.
+- Se compare l'errore "Sessione YouTube Music non autenticata", l'accesso salvato nel secret `YTMUSIC_HEADERS_JSON` è scaduto: rinnovalo dalla sezione **Accesso YouTube Music** della dashboard (si apre da sola quando l'accesso è scaduto). Incolli le intestazioni di una richiesta `browse` copiate da una finestra in incognito; la pagina le converte nel formato di ytmusicapi, le cifra con la chiave pubblica della repo (libsodium sealed box) e aggiorna il secret, poi verifica l'accesso. Serve il permesso *Secrets* (lettura e scrittura) sul token. In alternativa resta lo script `scripts/setup_ytmusic.py` della repo dati.
 - Se ricarichi un CSV con lo stesso nome di una playlist già configurata, viene aggiornata la stessa playlist YouTube Music e non ne viene creata una nuova.
 - Con l'opzione **Rimuovi i brani tolti dal CSV** attiva, collegando una playlist YouTube già esistente vengono rimossi tutti i suoi brani che non sono nel CSV. La web app chiede conferma prima di procedere.
 
@@ -80,3 +81,5 @@ Girano anche su GitHub Actions a ogni push (`.github/workflows/test.yml`).
 ## Crediti
 
 Font [Manrope](https://github.com/googlefonts/manrope), incluso in `fonts/` con licenza SIL Open Font License 1.1 (`fonts/OFL.txt`).
+
+Cifratura del secret: [TweetNaCl.js](https://github.com/dchest/tweetnacl-js) 1.0.3 (pubblico dominio, `vendor/tweetnacl/`) e [blakejs](https://github.com/dcposch/blakejs) 1.2.1 (MIT, `vendor/blakejs/`), inclusi nella repo perché la Content-Security-Policy permette solo script locali.

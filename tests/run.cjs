@@ -37,7 +37,7 @@ function runTest(name, base) {
 server.listen(0, '127.0.0.1', async () => {
   const base = `http://127.0.0.1:${server.address().port}/`;
   let failed = false;
-  for (const name of ['core.test.cjs', 'youtube.test.cjs']) {
+  for (const name of ['core.test.cjs', 'youtube.test.cjs', 'ytauth.test.cjs']) {
     if (!(await runTest(name, base))) failed = true;
   }
   server.close();
